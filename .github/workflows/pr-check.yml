@@ -1,0 +1,20 @@
+name: PR check
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths-ignore: [ README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore ]
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Format check, unit tests, migrations and the full release build; uploads
+  # build-android-<tree> for build.yml to reuse after the merge.
+  check:
+    uses: ./.github/workflows/ci-build.yml
+    secrets: inherit

@@ -11,17 +11,30 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.tooling.preview.PreviewLightDark
+import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.ui.reader.plugin.PluginOverlayBarState
+import eu.kanade.tachiyomi.ui.reader.plugin.ReaderPluginActionUi
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderBottomButton
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import rie_zel.komakit.plugin.api.model.ReaderAction
+import rie_zel.komakit.plugin.api.model.ReaderActionKind
+import rie_zel.komakit.ui.icons.lucide.LucideIcons
+import rie_zel.komakit.ui.icons.lucide.lucideIcon
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.stringResource
 
@@ -47,6 +60,10 @@ fun ReaderBottomBar(
     onClickShare: (() -> Unit)?,
     onClickPageLayout: () -> Unit,
     onClickShiftPage: () -> Unit,
+    pluginOverlay: PluginOverlayBarState,
+    onTogglePluginOverlay: () -> Unit,
+    pluginActions: ImmutableList<ReaderPluginActionUi>,
+    onPluginAction: (ReaderPluginActionUi) -> Unit,
     // SY <--
     modifier: Modifier = Modifier,
 ) {
@@ -179,6 +196,27 @@ fun ReaderBottomBar(
             }
         }
 
+        if (pluginOverlay.available) {
+            IconButton(onClick = onTogglePluginOverlay) {
+                Icon(
+                    imageVector = LucideIcons.Layers,
+                    contentDescription = stringResource(KMR.strings.plugin_overlay_toggle),
+                    tint = if (pluginOverlay.visible) iconColor else iconColor.copy(alpha = 0.38f),
+                )
+            }
+        }
+
+        pluginActions.forEach { actionUi ->
+            val checked = actionUi.action.kind != ReaderActionKind.TOGGLE || actionUi.checked
+            IconButton(onClick = { onPluginAction(actionUi) }) {
+                Icon(
+                    imageVector = lucideIcon(actionUi.action.icon),
+                    contentDescription = actionUi.action.title,
+                    tint = if (checked) iconColor else iconColor.copy(alpha = 0.38f),
+                )
+            }
+        }
+
         IconButton(onClick = onClickSettings) {
             Icon(
                 imageVector = Icons.Outlined.Settings,
@@ -189,5 +227,52 @@ fun ReaderBottomBar(
             )
         }
         // SY <--
+    }
+}
+
+@PreviewLightDark
+@Composable
+private fun ReaderBottomBarPreview() {
+    TachiyomiPreviewTheme {
+        Surface {
+            ReaderBottomBar(
+                enabledButtons = persistentSetOf(
+                    ReaderBottomButton.ViewChapters.value,
+                    ReaderBottomButton.ReadingMode.value,
+                    ReaderBottomButton.Rotation.value,
+                ),
+                readingMode = ReadingMode.LEFT_TO_RIGHT,
+                onClickReadingMode = {},
+                orientation = ReaderOrientation.FREE,
+                onClickOrientation = {},
+                cropEnabled = false,
+                onClickCropBorder = {},
+                onClickSettings = {},
+                currentReadingMode = ReadingMode.LEFT_TO_RIGHT,
+                dualPageSplitEnabled = false,
+                doublePages = false,
+                onClickChapterList = {},
+                onClickWebView = null,
+                onClickBrowser = null,
+                onClickShare = null,
+                onClickPageLayout = {},
+                onClickShiftPage = {},
+                pluginOverlay = PluginOverlayBarState(available = true, visible = true),
+                onTogglePluginOverlay = {},
+                pluginActions = persistentListOf(
+                    ReaderPluginActionUi(
+                        pluginId = "demo",
+                        action = ReaderAction("demo_boxes", "Toggle boxes", "languages", ReaderActionKind.TOGGLE, true),
+                        checked = true,
+                    ),
+                    ReaderPluginActionUi(
+                        pluginId = "demo",
+                        action = ReaderAction("demo_ping", "Ping", "bell", ReaderActionKind.BUTTON, false),
+                        checked = false,
+                    ),
+                ),
+                onPluginAction = {},
+            )
+        }
     }
 }

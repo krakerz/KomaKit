@@ -37,6 +37,10 @@ import com.github.chrisbanes.photoview.PhotoView
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.data.coil.cropBorders
 import eu.kanade.tachiyomi.data.coil.customDecoder
+import eu.kanade.tachiyomi.ui.reader.plugin.OverlayMapper
+import eu.kanade.tachiyomi.ui.reader.plugin.PageOverlayState
+import eu.kanade.tachiyomi.ui.reader.plugin.PluginOverlayView
+import eu.kanade.tachiyomi.ui.reader.plugin.RenderBox
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.LandscapeZoomScaleType
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
 import eu.kanade.tachiyomi.util.system.animatorDurationScale
@@ -75,6 +79,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
     var onScaleChanged: ((newScale: Float) -> Unit)? = null
     var onViewClicked: (() -> Unit)? = null
 
+    private var overlayView: PluginOverlayView? = null
+    private val overlayMapper = OverlayMapper { nx, ny, out ->
+        val view = (pageView as? SubsamplingScaleImageView)?.takeIf { it.isReady }
+        view != null && view.sourceToViewCoord(nx * view.sWidth, ny * view.sHeight, out) != null
+    }
+
     /**
      * For automatic background. Will be set as background color when [onImageLoaded] is called.
      */
@@ -84,6 +94,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     open fun onImageLoaded() {
         onImageLoaded?.invoke()
         background = pageBackground
+        overlayView?.redraw()
     }
 
     @CallSuper
@@ -175,13 +186,42 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
-    fun recycle() = pageView?.let {
-        when (it) {
-            is SubsamplingScaleImageView -> it.recycle()
-            is AppCompatImageView -> it.dispose()
+    fun recycle() {
+        setPluginOverlay(null)
+        pageView?.let {
+            when (it) {
+                is SubsamplingScaleImageView -> it.recycle()
+                is AppCompatImageView -> it.dispose()
+            }
+            it.isVisible = false
         }
-        it.isVisible = false
     }
+
+    /** Whether the page is drawn by the animated-image view; plugin overlays don't support that. */
+    val isAnimatedPage: Boolean
+        get() = pageView?.let { it !is SubsamplingScaleImageView } == true
+
+    /** Shows [state] over the page image; null or Hidden removes the overlay (the view is kept for reuse). */
+    fun setPluginOverlay(state: PageOverlayState?) {
+        if (state == null || state is PageOverlayState.Hidden) {
+            overlayView?.let {
+                it.setState(PageOverlayState.Hidden)
+                it.isVisible = false
+            }
+            return
+        }
+        val overlay = overlayView ?: PluginOverlayView(context).also {
+            it.mapper = overlayMapper
+            overlayView = it
+            addView(it, MATCH_PARENT, MATCH_PARENT)
+        }
+        overlay.isVisible = true
+        overlay.setState(state)
+    }
+
+    /** The overlay box under ([x], [y]) in this view's coordinates, or null. */
+    fun pluginOverlayHit(x: Float, y: Float): RenderBox? =
+        overlayView?.takeIf { it.isVisible }?.hitTest(x, y)
 
     /**
      * Check if the image can be panned to the left
@@ -282,16 +322,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 object : SubsamplingScaleImageView.OnStateChangedListener {
                     override fun onScaleChanged(newScale: Float, origin: Int) {
                         this@ReaderPageImageView.onScaleChanged(newScale)
+                        overlayView?.redraw()
                     }
 
                     override fun onCenterChanged(newCenter: PointF?, origin: Int) {
-                        // Not used
+                        overlayView?.redraw()
                     }
                 },
             )
             setOnClickListener { this@ReaderPageImageView.onViewClicked() }
         }
         addView(pageView, MATCH_PARENT, MATCH_PARENT)
+        overlayView?.bringToFront()
     }
 
     private fun SubsamplingScaleImageView.setupZoom(config: Config?) {

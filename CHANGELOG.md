@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Added
 - Initial KomaKit build based on Komikku 1.14.2
+- Plugins: Settings → Plugins lists built-in and installed plugins, with on/off, trust and their own settings
+- Reader overlay for plugins (e.g. live translation) in paged and webtoon modes, with an on/off button and tap-to-inspect
+- Plugin buttons in the reader's bottom bar
 
 ### Changed
 - KomaKit name, links and update checks replace Komikku's

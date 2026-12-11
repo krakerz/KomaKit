@@ -1,0 +1,207 @@
+package eu.kanade.tachiyomi.ui.reader.plugin
+
+import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Test
+import rie_zel.komakit.plugin.api.PluginDescriptor
+import rie_zel.komakit.plugin.api.PluginException
+import rie_zel.komakit.plugin.api.capability.ReaderOverlayPlugin
+import rie_zel.komakit.plugin.api.model.ContentType
+import rie_zel.komakit.plugin.api.model.NormalizedRect
+import rie_zel.komakit.plugin.api.model.OverlayBox
+import rie_zel.komakit.plugin.api.model.OverlayResult
+import rie_zel.komakit.plugin.api.model.PageContext
+import rie_zel.komakit.plugin.api.model.PageImage
+import rie_zel.komakit.plugin.host.PluginHandle
+import java.io.ByteArrayInputStream
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PluginOverlayControllerTest {
+
+    private class FakePlugin : ReaderOverlayPlugin {
+        val processed = mutableListOf<Int>()
+        var prefetchCalls = 0
+        var failure: Exception? = null
+
+        override suspend fun processPage(page: PageContext, image: PageImage): OverlayResult {
+            processed += page.pageIndex
+            failure?.let { throw it }
+            return OverlayResult(listOf(box("a", "text ${page.pageIndex}")))
+        }
+
+        override suspend fun onPagePrefetch(pages: List<PageContext>) {
+            prefetchCalls++
+        }
+
+        override suspend fun onBoxTapped(page: PageContext, box: OverlayBox) = box.copy(translatedText = "again")
+    }
+
+    private fun handle(plugin: ReaderOverlayPlugin, id: String = "p") =
+        PluginHandle(id, PluginDescriptor(id = id, name = id), plugin)
+
+    private fun TestScope.controller(
+        plugin: FakePlugin,
+        maxEntries: Int = 48,
+    ) = PluginOverlayController(
+        handlesFor = { flowOf(listOf(handle(plugin))) },
+        scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        decode = { _, _ -> null },
+        maxEntries = maxEntries,
+    )
+
+    private fun page(index: Int, withStream: Boolean = true) = ReaderPage(
+        index,
+        stream = if (withStream) ({ ByteArrayInputStream(byteArrayOf(1, 2, 3)) }) else null,
+    )
+
+    private fun context(index: Int) = PageContext(ContentType.MANGA, 1, 10, 100, index)
+
+    /** Collects [flow] until the scheduler is idle, then stops, so the upstream can shut down. */
+    private suspend fun TestScope.settle(flow: StateFlow<PageOverlayState>): PageOverlayState {
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+        job.cancel()
+        advanceTimeBy(STOP_TIMEOUT_MS + 1) // lets the page flow's sharing timeout elapse
+        return flow.value
+    }
+
+    @Test
+    fun `processes a page once per key`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+        val page = page(0)
+
+        settle(controller.overlay(page) { context(0) }).shouldBeInstanceOf<PageOverlayState.Ready>()
+        settle(controller.overlay(page(0)) { context(0) }).shouldBeInstanceOf<PageOverlayState.Ready>()
+
+        plugin.processed shouldBe listOf(0)
+    }
+
+    @Test
+    fun `toggle off hides and on restores without processing again`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+        val flow = controller.overlay(page(0)) { context(0) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+        flow.value.shouldBeInstanceOf<PageOverlayState.Ready>()
+
+        controller.toggleVisible()
+        advanceUntilIdle()
+        flow.value shouldBe PageOverlayState.Hidden
+        controller.barState.value.visible shouldBe false
+
+        controller.toggleVisible()
+        advanceUntilIdle()
+        flow.value.shouldBeInstanceOf<PageOverlayState.Ready>()
+        plugin.processed shouldHaveSize 1
+    }
+
+    @Test
+    fun `plugin exception becomes Failed`() = runTest {
+        val plugin = FakePlugin().apply { failure = PluginException.Timeout("processPage") }
+        val controller = controller(plugin)
+
+        val state = settle(controller.overlay(page(0)) { context(0) })
+
+        state.shouldBeInstanceOf<PageOverlayState.Failed>()
+    }
+
+    @Test
+    fun `page without stream is Processing and not sent to the plugin`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+
+        settle(controller.overlay(page(0, withStream = false)) { context(0) }) shouldBe PageOverlayState.Processing
+
+        plugin.processed shouldHaveSize 0
+    }
+
+    @Test
+    fun `prefetch hints once per window and queues processing`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+        val window = listOf(page(1) to context(1), page(2) to context(2))
+
+        controller.prefetch(window)
+        controller.prefetch(window)
+        advanceUntilIdle()
+
+        plugin.prefetchCalls shouldBe 1
+        plugin.processed.sorted() shouldBe listOf(1, 2)
+
+        controller.prefetch(listOf(page(3) to context(3)))
+        advanceUntilIdle()
+        plugin.prefetchCalls shouldBe 2
+    }
+
+    @Test
+    fun `retranslate replaces the box in the cache`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+        val flow = controller.overlay(page(0)) { context(0) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+        val original = (flow.value as PageOverlayState.Ready).boxes.single()
+
+        val replaced = controller.retranslate(original)
+        advanceUntilIdle()
+
+        replaced?.box?.translatedText shouldBe "again"
+        (flow.value as PageOverlayState.Ready).boxes.single().box.translatedText shouldBe "again"
+    }
+
+    @Test
+    fun `content type switch drops the handles`() = runTest {
+        val plugin = FakePlugin()
+        val controller = PluginOverlayController(
+            handlesFor = { type ->
+                flowOf(if (type == ContentType.MANGA) listOf(handle(plugin)) else emptyList())
+            },
+            scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            decode = { _, _ -> null },
+        )
+        advanceUntilIdle()
+        controller.barState.value.available shouldBe true
+
+        controller.setContentType(ContentType.WEBTOON)
+        advanceUntilIdle()
+
+        controller.barState.value.available shouldBe false
+    }
+
+    @Test
+    fun `the least recently used entry is evicted`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin, maxEntries = 2)
+
+        for (i in 0..2) settle(controller.overlay(page(i)) { context(i) })
+        plugin.processed shouldBe listOf(0, 1, 2)
+
+        settle(controller.overlay(page(2)) { context(2) }) // still cached
+        plugin.processed shouldHaveSize 3
+
+        settle(controller.overlay(page(0)) { context(0) }) // evicted, runs again
+        plugin.processed shouldBe listOf(0, 1, 2, 0)
+    }
+
+    private companion object {
+        const val STOP_TIMEOUT_MS = 5_000L
+
+        fun box(id: String, text: String) = OverlayBox(id, NormalizedRect(0.1f, 0.1f, 0.5f, 0.5f), text)
+    }
+}
