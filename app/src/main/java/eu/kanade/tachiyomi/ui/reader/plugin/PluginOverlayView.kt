@@ -133,6 +133,8 @@ class PluginOverlayView(context: Context) : View(context) {
 
         canvas.drawRoundRect(rect, 4f * density, 4f * density, outlinePaint)
 
+        if (!box.style.drawText) return
+
         val text = (box.translatedText ?: box.originalText).trim()
         if (text.isEmpty() || rect.width() <= 4f || rect.height() <= 4f) return
 
@@ -180,13 +182,18 @@ class PluginOverlayView(context: Context) : View(context) {
         val maxPx = (18f * scaledDensity * fontScale.coerceIn(0.5f, 3f)).coerceAtLeast(minPx)
         var size = maxPx
         var layout = buildStaticLayout(text, availW, size)
-        while (layout.height > availH && size > minPx) {
+        // Shrink also while a word is wider than the box: StaticLayout would split it mid-word.
+        while ((layout.height > availH || widestWord(text) > availW) && size > minPx) {
             size = (size * 0.88f).coerceAtLeast(minPx)
             layout = buildStaticLayout(text, availW, size)
             if (size == minPx) break
         }
         return layout
     }
+
+    /** Width of the longest word at the paint's current text size. */
+    private fun widestWord(text: String): Float =
+        text.split(' ', '\n', '\t').maxOfOrNull { textPaint.measureText(it) } ?: 0f
 
     private fun buildStaticLayout(text: String, width: Int, textSizePx: Float): StaticLayout {
         textPaint.textSize = textSizePx
