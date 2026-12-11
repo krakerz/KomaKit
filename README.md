@@ -27,9 +27,9 @@ Formatting check: `./gradlew spotlessCheck` (`spotlessApply` to fix).
 
 ### App keys
 
-Tracker logins, Discord status and Google Drive sync need KomaKit's own app registrations and are hidden until set. Set them in `local.properties` or `~/.gradle/gradle.properties` (never commit real values):
+Some tracker logins (Kitsu works out of the box), Discord status and Google Drive sync need KomaKit's own app registrations and are hidden until set. Set them in `local.properties` or `~/.gradle/gradle.properties` (never commit real values):
 
-- Trackers: `komakit.mal.clientId`, `komakit.anilist.clientId`, `komakit.kitsu.clientId` + `komakit.kitsu.clientSecret`, `komakit.shikimori.clientId` + `komakit.shikimori.clientSecret`, `komakit.bangumi.clientId` + `komakit.bangumi.clientSecret`
+- Trackers: `komakit.mal.clientId`, `komakit.anilist.clientId`, `komakit.shikimori.clientId` + `komakit.shikimori.clientSecret`, `komakit.bangumi.clientId` + `komakit.bangumi.clientSecret`
 - Discord: `komakit.discord.appId`
 - Google Drive: a Google OAuth `client_secrets.json` in `app/src/main/assets/` (CI writes it from the `GOOGLE_CLIENT_SECRETS_JSON` secret)
 

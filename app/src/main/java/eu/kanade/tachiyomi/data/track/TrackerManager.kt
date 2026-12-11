@@ -45,7 +45,7 @@ class TrackerManager {
         mdList,
         myAnimeList.takeIf { BuildConfig.MAL_CLIENT_ID.isNotBlank() },
         aniList.takeIf { BuildConfig.ANILIST_CLIENT_ID.isNotBlank() },
-        kitsu.takeIf { BuildConfig.KITSU_CLIENT_ID.isNotBlank() && BuildConfig.KITSU_CLIENT_SECRET.isNotBlank() },
+        kitsu,
         shikimori.takeIf {
             BuildConfig.SHIKIMORI_CLIENT_ID.isNotBlank() && BuildConfig.SHIKIMORI_CLIENT_SECRET.isNotBlank()
         },

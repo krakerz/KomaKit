@@ -56,8 +56,6 @@ android {
         buildConfigField("String", "BANGUMI_CLIENT_SECRET", appKey("komakit.bangumi.clientSecret"))
         buildConfigField("String", "SHIKIMORI_CLIENT_ID", appKey("komakit.shikimori.clientId"))
         buildConfigField("String", "SHIKIMORI_CLIENT_SECRET", appKey("komakit.shikimori.clientSecret"))
-        buildConfigField("String", "KITSU_CLIENT_ID", appKey("komakit.kitsu.clientId"))
-        buildConfigField("String", "KITSU_CLIENT_SECRET", appKey("komakit.kitsu.clientSecret"))
         buildConfigField("String", "DISCORD_APP_ID", appKey("komakit.discord.appId"))
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -222,6 +220,8 @@ dependencies {
     implementation(projects.presentationCore)
     implementation(projects.presentationWidget)
     implementation(projects.telemetry)
+    implementation(projects.pluginApi)
+    implementation(projects.pluginHost)
 
     // Compose
     implementation(libs.androidx.activity.compose)
