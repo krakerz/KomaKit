@@ -84,22 +84,22 @@ class AndroidPluginPackageScanner(private val context: Context) : PluginPackageS
             pm.getPackageInfo(packageName, flags)
         }
     }
+}
 
-    /** Same digest as `ExtensionLoader.getSignatures`, taking the last (newest) certificate. */
-    private fun signatureSha256(packageInfo: PackageInfo): String? {
-        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = packageInfo.signingInfo ?: return null
-            if (signingInfo.hasMultipleSigners()) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo.signingCertificateHistory
-            }
+/** Same digest as `ExtensionLoader.getSignatures`, taking the last (newest) certificate. */
+fun signatureSha256(packageInfo: PackageInfo): String? {
+    val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val signingInfo = packageInfo.signingInfo ?: return null
+        if (signingInfo.hasMultipleSigners()) {
+            signingInfo.apkContentsSigners
         } else {
-            @Suppress("DEPRECATION")
-            packageInfo.signatures
+            signingInfo.signingCertificateHistory
         }
-        return signatures?.lastOrNull()?.let { Hash.sha256(it.toByteArray()) }
+    } else {
+        @Suppress("DEPRECATION")
+        packageInfo.signatures
     }
+    return signatures?.lastOrNull()?.let { Hash.sha256(it.toByteArray()) }
 }
 
 /** Unknown names are ignored, so a newer plugin keeps working on an older host. */

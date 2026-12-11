@@ -111,6 +111,30 @@ class PluginOverlayControllerTest {
     }
 
     @Test
+    fun `invalidatePlugin drops only that plugin and re-runs the visible page`() = runTest {
+        val first = FakePlugin()
+        val second = FakePlugin()
+        val controller = PluginOverlayController(
+            handlesFor = { flowOf(listOf(handle(first, "p"), handle(second, "q"))) },
+            scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            decode = { _, _ -> null },
+        )
+        val flow = controller.overlay(page(0)) { context(0) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+        first.processed shouldBe listOf(0)
+        second.processed shouldBe listOf(0)
+
+        controller.invalidatePlugin("p")
+        advanceUntilIdle()
+
+        first.processed shouldBe listOf(0, 0)
+        second.processed shouldBe listOf(0)
+        flow.value.shouldBeInstanceOf<PageOverlayState.Ready>()
+    }
+
+    @Test
     fun `plugin exception becomes Failed`() = runTest {
         val plugin = FakePlugin().apply { failure = PluginException.Timeout("processPage") }
         val controller = controller(plugin)

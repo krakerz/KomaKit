@@ -41,8 +41,9 @@ import net.zetetic.database.sqlcipher.driver.SQLCipherDriver
 import nl.adaptivity.xmlutil.XmlDeclMode
 import nl.adaptivity.xmlutil.core.XmlVersion
 import nl.adaptivity.xmlutil.serialization.XML
-import rie_zel.komakit.plugin.demo.DemoOverlayPlugin
 import rie_zel.komakit.plugin.host.PluginHost
+import rie_zel.komakit.plugin.update.PluginUpdateChecker
+import rie_zel.komakit.plugin.update.PluginUpdateInstaller
 import tachiyomi.core.common.storage.AndroidStorageFolderProvider
 import tachiyomi.core.common.storage.UniFileTempFileManager
 import tachiyomi.data.AndroidDatabaseHandler
@@ -207,6 +208,8 @@ class AppModule(val app: Application) : InjektModule {
         // <-- AM (CONNECTIONS)
 
         addSingletonFactory { PluginHost(app, get()) }
+        addSingletonFactory { PluginUpdateChecker(get(), get()) }
+        addSingletonFactory { PluginUpdateInstaller(app, get()) }
 
         // Asynchronously init expensive components for a faster cold start
         ContextCompat.getMainExecutor(app).execute {
@@ -222,7 +225,6 @@ class AppModule(val app: Application) : InjektModule {
             get<GetCustomMangaInfo>()
             // SY <--
 
-            if (isDebugBuildType) get<PluginHost>().registerBundled(DemoOverlayPlugin.bundled())
             get<PluginHost>().start()
         }
 

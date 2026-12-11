@@ -270,6 +270,12 @@
     <string name="plugin_capability_metadata">Entry metadata</string>
     <string name="plugin_capability_settings">Settings</string>
     <string name="plugin_capability_translation">Translation</string>
+    <string name="plugin_update_available">Update available: %1$s</string>
+    <string name="plugin_update_action">Update</string>
+    <string name="plugin_update_checking">Checking for updates…</string>
+    <string name="plugin_update_failed">Update failed: %1$s</string>
+    <string name="plugin_update_bad_signature">The downloaded file is not signed with the installed plugin\'s key</string>
+    <string name="plugin_update_rejected">The downloaded file is not a newer version of this plugin</string>
     <string name="plugin_overlay_toggle">Plugin overlay</string>
     <string name="plugin_box_original">Original</string>
     <string name="plugin_box_translation">Translation</string>

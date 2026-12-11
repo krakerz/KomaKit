@@ -29,6 +29,7 @@ import tachiyomi.core.common.util.system.logcat
 class ReaderPluginActions(
     handlesFor: (ContentType) -> Flow<List<PluginHandle<ReaderActionPlugin>>>,
     private val scope: CoroutineScope,
+    private val onPluginActionHandled: (String) -> Unit = {},
 ) {
     private val contentType = MutableStateFlow(ContentType.MANGA)
 
@@ -79,6 +80,7 @@ class ReaderPluginActions(
         scope.launch {
             try {
                 handle.api.onAction(actionId, state, session)
+                onPluginActionHandled(pluginId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

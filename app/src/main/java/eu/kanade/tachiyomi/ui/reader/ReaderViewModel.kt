@@ -167,7 +167,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
     private val pluginHost: PluginHost = Injekt.get()
     val pluginOverlay = PluginOverlayController(pluginHost::overlayPlugins, viewModelScope)
-    private val pluginActions = ReaderPluginActions(pluginHost::actionPlugins, viewModelScope)
+    private val pluginActions = ReaderPluginActions(pluginHost::actionPlugins, viewModelScope, pluginOverlay::invalidatePlugin)
 
     init {
         pluginOverlay.barState

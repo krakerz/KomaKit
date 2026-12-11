@@ -55,6 +55,23 @@ class ReaderPluginActionsTest {
     }
 
     @Test
+    fun `reports the plugin id after an action was handled`() = runTest {
+        val plugin = FakeActions()
+        val handled = mutableListOf<String>()
+        val actions = ReaderPluginActions(
+            { flowOf(listOf(handle(plugin))) },
+            backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            handled::add,
+        )
+        advanceUntilIdle()
+
+        actions.onAction("p", "toggle", session)
+        advanceUntilIdle()
+
+        handled shouldBe listOf("p")
+    }
+
+    @Test
     fun `button passes no state`() = runTest {
         val plugin = FakeActions()
         val actions = ReaderPluginActions({ flowOf(listOf(handle(plugin))) }, backgroundScope + UnconfinedTestDispatcher(testScheduler))

@@ -152,6 +152,28 @@ class PluginOverlayController(
         version.update { it + 1 }
     }
 
+    /**
+     * Drops every cached result of [pluginId] (e.g. after one of its toolbar toggles changed) and
+     * re-runs the pages being viewed.
+     */
+    fun invalidatePlugin(pluginId: String) {
+        val old = synchronized(lock) {
+            val keys = cache.keys.filter { it.pluginId == pluginId }
+            keys.mapNotNull { cache.remove(it) }
+        }
+        old.forEach { entry ->
+            when (entry) {
+                is Cached.Running -> entry.job.cancel()
+                is Cached.Done -> entry.boxes.forEach {
+                    it.mask?.recycle()
+                    it.patch?.recycle()
+                }
+                is Cached.Failed -> Unit
+            }
+        }
+        version.update { it + 1 }
+    }
+
     private fun buildPageFlow(page: ReaderPage, context: () -> PageContext?): StateFlow<PageOverlayState> =
         combine(handles, visible) { current, shown -> current to shown }
             .flatMapLatest { (current, shown) -> pageStates(page, context, current, shown) }

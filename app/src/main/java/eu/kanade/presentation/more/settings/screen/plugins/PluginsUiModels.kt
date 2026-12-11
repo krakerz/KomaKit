@@ -31,7 +31,23 @@ data class PluginRowUi(
     val capabilities: ImmutableList<Capability>,
     val packageName: String?,
     val signerFingerprint: String?,
+    /** Null when no update check applies or nothing is newer; the row shows it by state. */
+    val update: PluginUpdateUi? = null,
 )
+
+sealed interface PluginUpdateUi {
+    data object Checking : PluginUpdateUi
+
+    @Immutable
+    data class Available(val version: String) : PluginUpdateUi
+
+    /** [progress] is 0..1. */
+    @Immutable
+    data class Downloading(val progress: Float) : PluginUpdateUi
+
+    @Immutable
+    data class Failed(val message: String) : PluginUpdateUi
+}
 
 @Immutable
 data class PluginsScreenState(
