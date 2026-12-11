@@ -124,7 +124,8 @@ jobs:
         id: stage
         if: inputs.upload && github.actor != 'dependabot[bot]'
         run: |
-          tar -czf komakit-apks.tar.gz -C app/build/outputs/apk/release --wildcards '*.apk'
+          # The shell expands the glob: tar --wildcards doesn't match on create.
+          (cd app/build/outputs/apk/release && tar -czf "$GITHUB_WORKSPACE/komakit-apks.tar.gz" ./*.apk)
           tar -tzf komakit-apks.tar.gz
           {
             echo "file=komakit-apks.tar.gz"
