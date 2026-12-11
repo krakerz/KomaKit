@@ -51,8 +51,6 @@ class ConnectionsPreferences(
 
     val discordShowDownloadButton: Preference<Boolean> = preferenceStore.getBoolean("pref_discord_show_download_button", true)
 
-    val discordShowDiscordButton: Preference<Boolean> = preferenceStore.getBoolean("pref_discord_show_discord_button", true)
-
     val discordAccounts: Preference<String> = preferenceStore.getString("discord_accounts", "")
 
     companion object {

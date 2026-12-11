@@ -24,7 +24,7 @@ class KomgaApi(
 ) {
 
     private fun HttpSource.trackerHeaders(): Headers = headers.newBuilder()
-        .set("User-Agent", "Komikku v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
+        .set("User-Agent", "KomaKit v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
         .build()
 
     private val json: Json by injectLazy()

@@ -102,7 +102,7 @@ object SettingsDataScreen : SearchableSettings {
     private fun readResolve(): Any = SettingsDataScreen
 
     val restorePreferenceKeyString = MR.strings.label_backup
-    const val HELP_URL = "https://komikku-app.github.io/docs/faq/storage"
+    const val HELP_URL = "https://mihon.app/docs/faq/storage"
 
     @ReadOnlyComposable
     @Composable
@@ -457,7 +457,7 @@ object SettingsDataScreen : SearchableSettings {
                 options = exportOptions,
                 onConfirm = { options ->
                     exportOptions = options
-                    saveFileLauncher.launch("komikku_library.csv")
+                    saveFileLauncher.launch("komakit_library.csv")
                 },
                 onDismissRequest = { showDialog = false },
             )
@@ -561,7 +561,11 @@ object SettingsDataScreen : SearchableSettings {
                         entries = persistentMapOf(
                             SyncManager.SyncService.NONE.value to stringResource(MR.strings.off),
                             SyncManager.SyncService.SYNCYOMI.value to stringResource(SYMR.strings.syncyomi),
-                            SyncManager.SyncService.GOOGLE_DRIVE.value to stringResource(SYMR.strings.google_drive),
+                            // Google Drive needs the app's own client secrets (assets/client_secrets.json)
+                            *listOfNotNull(
+                                (SyncManager.SyncService.GOOGLE_DRIVE.value to stringResource(SYMR.strings.google_drive))
+                                    .takeIf { GoogleDriveService.isAvailable(context) },
+                            ).toTypedArray(),
                             // KMK -->
                             SyncManager.SyncService.WEB_DAV.value to stringResource(KMR.strings.web_dav),
                             // KMK <--
@@ -585,7 +589,10 @@ object SettingsDataScreen : SearchableSettings {
 
     @Composable
     private fun getSyncServicePreferences(syncPreferences: SyncPreferences, syncService: Int): List<Preference> {
+        val context = LocalContext.current
         val syncServiceType = SyncManager.SyncService.fromInt(syncService)
+            .takeUnless { it == SyncManager.SyncService.GOOGLE_DRIVE && !GoogleDriveService.isAvailable(context) }
+            ?: SyncManager.SyncService.NONE
 
         val basePreferences = getBasePreferences(syncServiceType, syncPreferences)
 

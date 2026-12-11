@@ -197,7 +197,7 @@
     <string name="discord_status_scrolling">স্ক্রোল করছেন</string>
     <string name="discord_status_messing">ঘাঁটাঘাঁটি করছেন</string>
     <string name="discord_download_button">%s-এ পড়ুন</string>
-    <string name="discord_app_description">Komikku - একটি মাঙ্গা রিডার অ্যাপ</string>
+    <string name="discord_app_description">KomaKit - একটি মাঙ্গা রিডার অ্যাপ</string>
     <string name="pref_category_discord_customization">Discord কাস্টমাইজেশন</string>
     <string name="pref_discord_custom_message">কাস্টম বার্তা</string>
     <string name="pref_discord_custom_message_summary">কাস্টম বার্তা যা Discord-এ প্রদর্শিত হবে</string>
@@ -208,6 +208,4 @@
     <string name="pref_discord_show_buttons">বাটন দেখান</string>
     <string name="pref_discord_show_buttons_summary">অ্যাপ ডাউনলোড করার বা Discord সার্ভারে যোগ দেওয়ার বাটন প্রদর্শন করুন</string>
     <string name="pref_discord_show_download_button_summary">অ্যাপ ডাউনলোড করার একটি বাটন প্রদর্শন করে</string>
-    <string name="pref_discord_show_discord_button">Discord বাটন দেখান</string>
-    <string name="pref_discord_show_discord_button_summary">Discord সার্ভারে যোগ দেওয়ার একটি বাটন প্রদর্শন করে</string>
 </resources>

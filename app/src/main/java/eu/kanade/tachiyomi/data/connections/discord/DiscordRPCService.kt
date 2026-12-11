@@ -51,8 +51,8 @@ class DiscordRPCService : Service() {
         val token = connectionsPreferences.connectionsToken(connectionsManager.discord).get()
 
         // KMK -->
-        // Create RPC client only if token is valid
-        if (token.isBlank()) {
+        // Create RPC client only if the app has a Discord application id and the token is valid
+        if (!connectionsManager.isDiscordAvailable || token.isBlank()) {
             Timber.tag(TAG).w("Discord RPC disabled due to missing token")
             connectionsPreferences.enableDiscordRPC.set(false)
             stopSelf()
@@ -182,7 +182,7 @@ class DiscordRPCService : Service() {
         fun start(context: Context, connectionsManager: ConnectionsManager = Injekt.get()) {
             handler.removeCallbacksAndMessages(null)
             val token = connectionsPreferences.connectionsToken(connectionsManager.discord).get()
-            if (connectionsPreferences.enableDiscordRPC.get()) {
+            if (connectionsManager.isDiscordAvailable && connectionsPreferences.enableDiscordRPC.get()) {
                 if (token.isBlank()) {
                     Timber.tag(TAG).w("Discord RPC not started due to missing token")
                     connectionsPreferences.enableDiscordRPC.set(false)
@@ -220,7 +220,7 @@ class DiscordRPCService : Service() {
 
         fun restart(context: Context, connectionsManager: ConnectionsManager = Injekt.get()) {
             val token = connectionsPreferences.connectionsToken(connectionsManager.discord).get()
-            if (connectionsPreferences.enableDiscordRPC.get() && token.isNotBlank()) {
+            if (connectionsManager.isDiscordAvailable && connectionsPreferences.enableDiscordRPC.get() && token.isNotBlank()) {
                 val restartIntent = Intent(context, DiscordRPCService::class.java).apply {
                     action = ACTION_RESTART
                 }
@@ -318,7 +318,7 @@ class DiscordRPCService : Service() {
             // KMK -->
             title: String? = null,
             state: String?,
-            imageUrl: String,
+            imageUrl: String?,
             timestamps: Activity.Timestamps?,
             sinceTime: Long = since,
             appName: String = context.stringResource(MR.strings.app_name),
@@ -327,7 +327,6 @@ class DiscordRPCService : Service() {
             val customMessage = connectionsPreferences.discordCustomMessage.get()
             val showButtons = connectionsPreferences.discordShowButtons.get()
             val showDownloadButton = connectionsPreferences.discordShowDownloadButton.get()
-            val showDiscordButton = connectionsPreferences.discordShowDiscordButton.get()
 
             val name = title ?: appName
             val details = customMessage.takeIf { it.isNotBlank() }
@@ -340,14 +339,12 @@ class DiscordRPCService : Service() {
             val buttonLabels = mutableListOf<String>().apply {
                 if (showButtons) {
                     if (showDownloadButton) add(/* KMK --> */context.stringResource(DOWNLOAD_BUTTON_LABEL_RES, appName)/* KMK <-- */)
-                    if (showDiscordButton) add(DISCORD_BUTTON_LABEL)
                 }
             }
 
             val buttonUrls = mutableListOf<String>().apply {
                 if (showButtons) {
                     if (showDownloadButton) add(DOWNLOAD_BUTTON_URL)
-                    if (showDiscordButton) add(DISCORD_BUTTON_URL)
                 }
             }
 
@@ -365,8 +362,8 @@ class DiscordRPCService : Service() {
                     type = ActivityType.WATCHING.value,
                     timestamps = timestamps,
                     assets = Activity.Assets(
-                        largeImage = "$MP_PREFIX$imageUrl",
-                        smallImage = "$MP_PREFIX${DiscordScreen.APP.imageUrl}",
+                        largeImage = imageUrl?.let { "$MP_PREFIX$it" },
+                        smallImage = DiscordScreen.APP.imageUrl?.let { "$MP_PREFIX$it" },
                         // KMK -->
                         largeText = context.stringResource(
                             KMR.strings.discord_status_description,

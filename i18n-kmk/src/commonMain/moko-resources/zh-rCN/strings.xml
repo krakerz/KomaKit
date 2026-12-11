@@ -142,7 +142,6 @@
     <string name="discord_status_using">正在使用：</string>
     <string name="chapters_from_database">数据库中的剧集与观看记录</string>
     <string name="pref_discord_status">Discord 状态</string>
-    <string name="pref_discord_show_discord_button_summary">显示加入Discord服务器的按钮</string>
     <string name="pref_category_connections">连接</string>
     <string name="pref_discord_idle">🌙 空闲的</string>
     <string name="pref_discord_show_buttons_summary">显示按钮下载应用程序或加入Discord服务器</string>
@@ -161,7 +160,6 @@
     <string name="discord_status_messing">四周消息：</string>
     <string name="pref_discord_custom_message_summary">在 Discord 上显示的自定义消息</string>
     <string name="pref_discord_show_progress">显示进度</string>
-    <string name="pref_discord_show_discord_button">显示 Discord 按钮</string>
     <string name="pref_top_align_cover_summary">与动画信息一起显示顶部对齐的封面</string>
     <string name="pref_connections_summary">Discord，更多即将到来。</string>
     <string name="pref_discord_incognito_summary">当隐身模式启用时覆盖</string>
@@ -207,7 +205,7 @@
     <string name="job_failed_schedule_backup_check">定期自动备份失败：%s</string>
     <string name="pref_discord_configuration">打开以配置 Discord RPC</string>
     <string name="show_chapters_titles_title">显示章节标题</string>
-    <string name="discord_app_description">Komikku - 一款漫画阅读应用</string>
+    <string name="discord_app_description">KomaKit - 一款漫画阅读应用</string>
     <string name="pref_discord_show_progress_summary">显示当前阅读章节</string>
     <string name="pref_discord_show_timestamp_summary">显示活动时间</string>
 </resources>

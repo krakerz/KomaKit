@@ -200,7 +200,7 @@
     <string name="login_failed">Giriş yapılamadı</string>
     <string name="discord_status_scrolling">Geziniyor:</string>
     <string name="discord_status_messing">Takılıyor:</string>
-    <string name="discord_app_description">Komikku - manga okuma uygulaması</string>
+    <string name="discord_app_description">KomaKit - manga okuma uygulaması</string>
     <string name="pref_category_discord_customization">Discord Özelleştirmesi</string>
     <string name="pref_discord_custom_message">Özel Mesaj</string>
     <string name="pref_discord_custom_message_summary">Discord üzerinde gösterilecek özel mesaj</string>
@@ -208,8 +208,6 @@
     <string name="pref_discord_show_timestamp_summary">Etkinlik süresini göster</string>
     <string name="pref_discord_show_buttons_summary">Uygulamayı indirmek veya Discord sunucusuna katılmak için butonlar göster</string>
     <string name="pref_discord_show_download_button_summary">Uygulamayı indirmek için bir buton gösterir</string>
-    <string name="pref_discord_show_discord_button">Discord Butonunu Göster</string>
-    <string name="pref_discord_show_discord_button_summary">Discord sunucusuna katılmak için bir buton gösterir</string>
     <string name="ext_update_signature_mismatch">%1$s güncellenmedi: bu güncelleme yüklü uzantıdan farklı bir şekilde imzalanmış</string>
     <string name="ext_store_signing_key_changed">%1$s uzantı deposu %2$s olarak değişti ve bunu imzalamak için kullanılan anahtar farklı, bu yüzden güncellenmedi. Eğer yeni depoya güveniyorsanız %1$s deposunu kaldırıp geri ekleyin.</string>
 </resources>

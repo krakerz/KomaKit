@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.track
 
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.track.anilist.Anilist
 import eu.kanade.tachiyomi.data.track.bangumi.Bangumi
 import eu.kanade.tachiyomi.data.track.kavita.Kavita
@@ -36,8 +37,26 @@ class TrackerManager {
     val kavita = Kavita(KAVITA)
     val suwayomi = Suwayomi(9L)
 
-    val trackers =
-        listOf(mdList, myAnimeList, aniList, kitsu, shikimori, bangumi, komga, mangaUpdates, kavita, suwayomi)
+    /**
+     * Trackers that need an app registration are only offered when their keys were set at build time
+     * (see "App keys" in the README); the rest are always available.
+     */
+    val trackers = listOf(
+        mdList,
+        myAnimeList.takeIf { BuildConfig.MAL_CLIENT_ID.isNotBlank() },
+        aniList.takeIf { BuildConfig.ANILIST_CLIENT_ID.isNotBlank() },
+        kitsu.takeIf { BuildConfig.KITSU_CLIENT_ID.isNotBlank() && BuildConfig.KITSU_CLIENT_SECRET.isNotBlank() },
+        shikimori.takeIf {
+            BuildConfig.SHIKIMORI_CLIENT_ID.isNotBlank() && BuildConfig.SHIKIMORI_CLIENT_SECRET.isNotBlank()
+        },
+        bangumi.takeIf { BuildConfig.BANGUMI_CLIENT_ID.isNotBlank() && BuildConfig.BANGUMI_CLIENT_SECRET.isNotBlank() },
+        komga,
+        mangaUpdates,
+        kavita,
+        suwayomi,
+    ).filterNotNull()
+
+    fun isAvailable(tracker: Tracker) = tracker in trackers
 
     fun loggedInTrackers() = trackers.filter { it.isLoggedIn }
 

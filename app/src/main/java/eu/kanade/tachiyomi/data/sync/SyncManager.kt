@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
+import eu.kanade.tachiyomi.data.sync.service.GoogleDriveService
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.data.sync.service.SyncData
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
@@ -142,7 +143,12 @@ class SyncManager(
             }
 
             SyncService.GOOGLE_DRIVE -> {
-                GoogleDriveSyncService(context, json, syncPreferences)
+                if (GoogleDriveService.isAvailable(context)) {
+                    GoogleDriveSyncService(context, json, syncPreferences)
+                } else {
+                    logcat(LogPriority.WARN) { "Google Drive sync skipped: no client secrets in this build" }
+                    null
+                }
             }
 
             // KMK -->

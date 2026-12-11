@@ -129,8 +129,6 @@
     <string name="updating">更新中</string>
     <string name="pref_show_empty_categories_search">検索/フィルタリング中に空のカテゴリを表示する</string>
     <string name="pref_track_on_add_library">ライブラリに追加するときにトラックメニューを開く</string>
-    <string name="pref_discord_show_discord_button">Discord ボタンを表示</string>
-    <string name="pref_discord_show_discord_button_summary">Discord サーバーに参加するためのボタンを表示します</string>
     <string name="action_update">アップデート</string>
     <string name="pref_viewer_nav_smaller_tap_zone">タップ領域を縮小</string>
     <string name="pref_pinch_to_zoom">ピンチでズーム</string>
@@ -186,7 +184,7 @@
     <string name="discord_status_description">%1$s %2$s</string>
     <string name="discord_status_using">使用:</string>
     <string name="discord_download_button">%s で読む</string>
-    <string name="discord_app_description">Komikku - 漫画リーダーアプリ</string>
+    <string name="discord_app_description">KomaKit - 漫画リーダーアプリ</string>
     <string name="pref_discord_show_progress_summary">現在読書中の章を表示します</string>
     <string name="pref_discord_show_timestamp_summary">アクティビティ時間を表示します</string>
     <string name="show_chapters_titles_title">章タイトルを表示</string>

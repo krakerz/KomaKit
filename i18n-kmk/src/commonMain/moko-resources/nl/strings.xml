@@ -133,7 +133,6 @@
     <string name="pref_discord_online">🟢 Online</string>
     <string name="pref_category_discord_incognito">RPC Incognito</string>
     <string name="pref_discord_show_download_button_summary">Toont een knop om de app te downloaden</string>
-    <string name="pref_discord_show_discord_button">Toon Discord knop</string>
     <string name="discord_status_messing">Messing rond met</string>
     <string name="pref_category_discord_customization">Discord aanpassingen</string>
     <string name="pref_discord_idle">🌙 Idle</string>
@@ -151,7 +150,6 @@
     <string name="pref_discord_show_buttons">Knoppen weergeven</string>
     <string name="pref_discord_show_buttons_summary">Toon knoppen om de app te downloaden of toe te treden tot de Discord server</string>
     <string name="pref_discord_show_download_button">Downloadknop weergeven</string>
-    <string name="pref_discord_show_discord_button_summary">Toont een knop om toe te treden tot de Discord server</string>
     <string name="pref_top_align_cover_summary">Toon de omslag uitgelijnd aan de bovenkant naast anime info</string>
     <string name="custom_theme_palette_outrun">Outrun</string>
     <string name="custom_theme_palette_pop">Pop</string>

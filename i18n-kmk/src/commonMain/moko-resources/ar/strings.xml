@@ -184,7 +184,6 @@
     <string name="pref_discord_show_buttons">إظهار الأزرار</string>
     <string name="pref_discord_show_buttons_summary">عرض الأزرار لتنزيل التطبيق أو الانضمام إلى خادم ديسكورد</string>
     <string name="pref_discord_show_download_button_summary">يعرض زر لتنزيل التطبيق</string>
-    <string name="pref_discord_show_discord_button">إظهار زر ديسكورد</string>
     <string name="pref_enable_discord_rpc">تمكين وجود ديسكورد الغني</string>
     <string name="pref_discord_status">حالة ديسكورد</string>
     <string name="pref_discord_dnd">⛔ الرجاء عدم الإزعاج</string>
@@ -194,7 +193,6 @@
     <string name="discord_status_browsing">تصفح</string>
     <string name="discord_status_messing">المراسلة مع</string>
     <string name="pref_discord_show_download_button">إظهار زر التحميل</string>
-    <string name="pref_discord_show_discord_button_summary">يعرض زرًا للانضمام إلى خادم ديسكورد</string>
     <string name="pref_discord_incognito">وضع التخفي ديسكورد</string>
     <string name="discord_status_using">باستخدام</string>
     <string name="sponsor_me">إدعمني</string>

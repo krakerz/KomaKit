@@ -178,7 +178,7 @@
     <string name="discord_status_scrolling">Rolando por</string>
     <string name="discord_status_messing">Experimentando com</string>
     <string name="discord_download_button">Ler em %s</string>
-    <string name="discord_app_description">Komikku – um app para ler mangás</string>
+    <string name="discord_app_description">KomaKit – um app para ler mangás</string>
     <string name="pref_category_discord_customization">Personalização do Discord</string>
     <string name="pref_discord_custom_message">Mensagem personalizada</string>
     <string name="pref_discord_custom_message_summary">Mensagem personalizada que será exibida no Discord</string>
@@ -190,8 +190,6 @@
     <string name="pref_discord_show_buttons_summary">Exibir botões para baixar o aplicativo ou entrar no servidor do Discord</string>
     <string name="pref_discord_show_download_button">Mostrar botão de download</string>
     <string name="pref_discord_show_download_button_summary">Exibe um botão para baixar o aplicativo</string>
-    <string name="pref_discord_show_discord_button">Mostrar botão do Discord</string>
-    <string name="pref_discord_show_discord_button_summary">Exibe um botão para entrar no servidor do Discord</string>
     <string name="pref_webdav_username">Nome de Utilizador</string>
     <string name="pref_webdav_password">Palavra passe</string>
 </resources>

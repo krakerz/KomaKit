@@ -60,6 +60,9 @@ object SettingsConnectionScreen : SearchableSettings {
     @Suppress("unused")
     private fun readResolve(): Any = SettingsConnectionScreen
 
+    // Discord is the only connection and needs the app's own application id
+    override fun isEnabled(): Boolean = Injekt.get<ConnectionsManager>().isDiscordAvailable
+
     @ReadOnlyComposable
     @Composable
     override fun getTitleRes() = KMR.strings.pref_category_connections

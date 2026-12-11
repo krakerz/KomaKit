@@ -178,7 +178,7 @@
     <string name="discord_status_scrolling">Menggulir</string>
     <string name="discord_status_messing">Bermain-main dengan</string>
     <string name="discord_download_button">Baca di %s</string>
-    <string name="discord_app_description">Komikku - aplikasi pembaca manga</string>
+    <string name="discord_app_description">KomaKit - aplikasi pembaca manga</string>
     <string name="pref_category_discord_customization">Kustomisasi Discord</string>
     <string name="pref_discord_custom_message">Pesan Khusus</string>
     <string name="pref_discord_custom_message_summary">Pesan khusus yang akan ditampilkan Discord</string>
@@ -190,8 +190,6 @@
     <string name="pref_discord_show_buttons_summary">Tampilkan tombol untuk mengunduh aplikasi atau bergabung dengan server Discord</string>
     <string name="pref_discord_show_download_button">Tampilkan Tombol Unduh</string>
     <string name="pref_discord_show_download_button_summary">Menampilkan tombol untuk mengunduh aplikasi</string>
-    <string name="pref_discord_show_discord_button">Tampilkan Tombol Discord</string>
-    <string name="pref_discord_show_discord_button_summary">Menampilkan tombol untuk bergabung dengan server Discord</string>
     <string name="web_dav">WebDAV</string>
     <string name="pref_webdav_username">Nama Pengguna</string>
     <string name="pref_webdav_password">Kata sandi</string>

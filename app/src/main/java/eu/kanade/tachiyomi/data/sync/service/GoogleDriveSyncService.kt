@@ -246,6 +246,13 @@ class GoogleDriveService(private val context: Context) {
     var driveService: Drive? = null
     companion object {
         const val REDIRECT_URI = "eu.kanade.google.oauth:/oauth2redirect"
+
+        /** CI writes `client_secrets.json` into the assets; without a usable one Google Drive sync is hidden. */
+        fun isAvailable(context: Context): Boolean = runCatching {
+            context.assets.open("client_secrets.json").reader().use {
+                GoogleClientSecrets.load(GsonFactory.getDefaultInstance(), it).installed.clientId.isNotBlank()
+            }
+        }.getOrDefault(false)
     }
     private val syncPreferences = Injekt.get<SyncPreferences>()
 

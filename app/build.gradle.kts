@@ -3,6 +3,7 @@ import mihon.gradle.getBuildTime
 import mihon.gradle.getLatestCommitCount
 import mihon.gradle.getLatestCommitSha
 import mihon.gradle.tasks.ReplaceShortcutsPlaceholderTask
+import java.util.Properties
 
 plugins {
     alias(mihonx.plugins.android.application)
@@ -24,6 +25,16 @@ if (Config.includeTelemetry) {
     }
 }
 
+// Third-party app keys come from local.properties or ~/.gradle/gradle.properties and stay blank when unset.
+val appKeyProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
+}
+
+fun appKey(name: String): String {
+    val value = appKeyProperties.getProperty(name) ?: providers.gradleProperty(name).orNull ?: ""
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+}
+
 android {
     namespace = "eu.kanade.tachiyomi"
 
@@ -38,6 +49,16 @@ android {
         buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLatestCommitTime = false)}\"")
         buildConfigField("boolean", "TELEMETRY_INCLUDED", "${Config.includeTelemetry}")
         buildConfigField("boolean", "UPDATER_ENABLED", "${Config.enableUpdater}")
+
+        buildConfigField("String", "ANILIST_CLIENT_ID", appKey("komakit.anilist.clientId"))
+        buildConfigField("String", "MAL_CLIENT_ID", appKey("komakit.mal.clientId"))
+        buildConfigField("String", "BANGUMI_CLIENT_ID", appKey("komakit.bangumi.clientId"))
+        buildConfigField("String", "BANGUMI_CLIENT_SECRET", appKey("komakit.bangumi.clientSecret"))
+        buildConfigField("String", "SHIKIMORI_CLIENT_ID", appKey("komakit.shikimori.clientId"))
+        buildConfigField("String", "SHIKIMORI_CLIENT_SECRET", appKey("komakit.shikimori.clientSecret"))
+        buildConfigField("String", "KITSU_CLIENT_ID", appKey("komakit.kitsu.clientId"))
+        buildConfigField("String", "KITSU_CLIENT_SECRET", appKey("komakit.kitsu.clientSecret"))
+        buildConfigField("String", "DISCORD_APP_ID", appKey("komakit.discord.appId"))
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
