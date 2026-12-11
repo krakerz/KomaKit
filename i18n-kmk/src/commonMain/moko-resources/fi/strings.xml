@@ -135,7 +135,6 @@
     <string name="pref_discord_custom_message">Mukautettu Viesti</string>
     <string name="pref_discord_show_download_button">Näytä Latauspainike</string>
     <string name="pref_discord_show_download_button_summary">Näyttää painikkeen, jolla sovellus ladataan</string>
-    <string name="pref_discord_show_discord_button_summary">Näyttää painikkeen, jolla voit liittyä Discord-palvelimeen</string>
     <string name="pref_top_align_cover_summary">Näytä kansi, joka on linjattu yläreunaan anime info</string>
     <string name="custom_theme_palette_spectral">Spectral</string>
     <string name="pref_category_connections">Yhteydet</string>
@@ -147,7 +146,6 @@
     <string name="pref_discord_incognito_categories_details">Sisällytettyjä kategorioita ei näytetä Discordissa</string>
     <string name="discord_status_scrolling">Vieritä läpi</string>
     <string name="pref_discord_show_timestamp">Näytä Aika</string>
-    <string name="pref_discord_show_discord_button">Näytä Discord-painike</string>
     <string name="theme_mocha">Mocha</string>
     <string name="custom_theme_palette_springfield">Springfield</string>
     <string name="discord_accounts">Discordin Tilit</string>

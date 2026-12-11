@@ -173,7 +173,6 @@
     <string name="discord_status_browsing">Navegando</string>
     <string name="active_account">Cuenta activa</string>
     <string name="no_accounts_found">No hay cuentas encontradas</string>
-    <string name="pref_discord_show_discord_button_summary">Muestra un botón para unirse al servidor de Discord</string>
     <string name="theme_doom">Doom</string>
     <string name="discord_accounts">Cuentas de Discord</string>
     <string name="discord_status_messing">Mensajes alrededor con</string>
@@ -181,5 +180,4 @@
     <string name="pref_discord_show_buttons_summary">Mostrar botones para descargar la aplicación o unirse al servidor de Discord</string>
     <string name="pref_discord_show_download_button">Mostrar botón de descarga</string>
     <string name="pref_discord_show_download_button_summary">Muestra un botón para descargar la aplicación</string>
-    <string name="pref_discord_show_discord_button">Mostrar botón de Discord</string>
 </resources>

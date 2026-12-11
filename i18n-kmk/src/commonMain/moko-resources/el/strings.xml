@@ -129,7 +129,6 @@
     <string name="pref_discord_custom_message">Προσαρμοσμένο Μήνυμα</string>
     <string name="pref_discord_show_progress">Εμφάνιση Προόδου</string>
     <string name="pref_discord_show_buttons_summary">Εμφάνιση κουμπιών για λήψη της εφαρμογής ή σύνδεση με τον διακομιστή Discord</string>
-    <string name="pref_discord_show_discord_button_summary">Εμφανίζει ένα κουμπί για να συνδεθεί με τον διακομιστή του Discord</string>
     <string name="pref_connections_summary">Discord, περισσότερα για να έρθει..</string>
     <string name="connections_discord_info">Αυτή η υπηρεσία του Discord λειτουργεί μέσω καταγραφής συμβόλων. Χρησιμοποιήστε το με δική σας ευθύνη. Το διακριτικό αποθηκεύεται τοπικά και το Anikku δεν το μοιράζεται πουθενά αλλού</string>
     <string name="show_chapters_titles_subtitle">Εμφάνιση του τίτλου του επεισοδίου που παρακολουθείτε</string>
@@ -155,7 +154,6 @@
     <string name="custom_theme_palette_cathode">Cathode</string>
     <string name="pref_discord_show_timestamp">Εμφάνιση Ώρας</string>
     <string name="pref_category_connections">Συνδέσεις</string>
-    <string name="pref_discord_show_discord_button">Εμφάνιση Κουμπιού Discord</string>
     <string name="login_failed">Αποτυχία σύνδεσης</string>
     <string name="discord_status_browsing">Περιήγηση</string>
     <string name="pref_webdav_username">Όνομα χρήστη</string>

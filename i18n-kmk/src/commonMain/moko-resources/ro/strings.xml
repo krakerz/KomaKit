@@ -156,8 +156,6 @@
     <string name="connections_discord_info">Acest serviciu Discord funcționează prin conectarea simbolurilor. Folosiți pe propriul risc. Token-ul dvs. este stocat local și %s nu îl partajează nicăieri altundeva</string>
     <string name="pref_discord_show_progress">Arată progresul</string>
     <string name="pref_discord_status">Stare Discord</string>
-    <string name="pref_discord_show_discord_button">Arată butonul Discord</string>
-    <string name="pref_discord_show_discord_button_summary">Afișează un buton pentru a se alătura serverului Discord</string>
     <string name="updating">Se actualizează</string>
     <string name="scale_type_3_2">3:2</string>
     <string name="web_dav">WebDAV</string>

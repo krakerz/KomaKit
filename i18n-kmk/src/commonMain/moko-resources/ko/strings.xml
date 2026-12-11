@@ -201,15 +201,13 @@
     <string name="discord_status_scrolling">훑어보는 중</string>
     <string name="discord_status_messing">만지작거리는 중</string>
     <string name="discord_download_button">%s에서 읽기</string>
-    <string name="discord_app_description">Komikku - 만화 리더 앱</string>
+    <string name="discord_app_description">KomaKit - 만화 리더 앱</string>
     <string name="pref_category_discord_customization">Discord 사용자 지정</string>
     <string name="pref_discord_custom_message_summary">Discord에 표시될 사용자 지정 메시지</string>
     <string name="pref_discord_show_progress_summary">현재 읽고 있는 챕터 표시</string>
     <string name="pref_discord_show_timestamp_summary">활동 시간 표시</string>
     <string name="pref_discord_show_buttons_summary">앱 다운로드 또는 Discord 서버 참여 버튼 표시</string>
     <string name="pref_discord_show_download_button_summary">앱 다운로드 버튼 표시</string>
-    <string name="pref_discord_show_discord_button">Discord 버튼 표시</string>
-    <string name="pref_discord_show_discord_button_summary">Discord 서버 참여 버튼 표시</string>
     <string name="ext_update_signature_mismatch">%1$s 업데이트 실패: 설치된 확장 기능과 다른 키로 서명된 업데이트입니다</string>
     <string name="ext_store_signing_key_changed">확장 앱 스토어 %1$s의 현재 연결 대상(%2$s)이 다른 키로 서명되어 있어 업데이트하지 않았습니다. 새 스토어를 신뢰한다면 %1$s 항목을 제거한 후 다시 추가하세요.</string>
     <string name="mangadex_session_expired_notification_title">MangaDex 세션 만료</string>

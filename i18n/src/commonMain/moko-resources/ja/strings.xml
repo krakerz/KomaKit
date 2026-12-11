@@ -872,9 +872,9 @@
     <string name="migrationConfigScreen.additionalSearchQueryLabel">追加キーワード（任意）</string>
     <string name="migrationConfigScreen.additionalSearchQuerySupportingText">キーワードを追加することで、検索結果を絞り込むのに役立ちます</string>
     <string name="donationCampaign.title">このアプリは気に入っていただけましたか？</string>
-    <string name="donationCampaign.paragraph1">こんにちは！Komikku のメイン開発者です。Komikku の開発を資金面でご支援いただけないでしょうか。十分なご支援をいただければ、Komikku の開発に専念し、長年の課題解決や多くのユーザーから要望のあった機能開発に集中できるようになります。</string>
-    <string name="donationCampaign.paragraph2">寄付は Patreon（推奨）または OpenCollective を通じて行うことができます。ご質問がある場合や、別の方法で支援をご希望の場合は、Komikku の Discord サーバーからお気軽にご連絡ください。</string>
-    <string name="donationCampaign.paragraph3">いずれにせよ、Komikku は私とボランティアによって引き続きメンテナンスされ、オープンソースのまま維持されます。</string>
+    <string name="donationCampaign.paragraph1">こんにちは！KomaKit のメイン開発者です。KomaKit の開発を資金面でご支援いただけないでしょうか。十分なご支援をいただければ、KomaKit の開発に専念し、長年の課題解決や多くのユーザーから要望のあった機能開発に集中できるようになります。</string>
+    <string name="donationCampaign.paragraph2">寄付は Patreon（推奨）または OpenCollective を通じて行うことができます。ご質問がある場合や、別の方法で支援をご希望の場合は、KomaKit の Discord サーバーからお気軽にご連絡ください。</string>
+    <string name="donationCampaign.paragraph3">いずれにせよ、KomaKit は私とボランティアによって引き続きメンテナンスされ、オープンソースのまま維持されます。</string>
     <string name="donationCampaign.contactPlatform">Discord</string>
     <string name="migrationListScreenTitle">移行</string>
     <string name="migrationListScreenTitleWithProgress">移行（%1$d/%2$d）</string>
@@ -897,7 +897,7 @@
     <string name="supportUsScreen.perks">支援者は限定チャンネルにアクセスできるほか、今後さらに多くの特典が追加される予定です。</string>
     <string name="supportUsScreen.donationPlatform.patreon">Patreon（推奨）</string>
     <string name="supportUsScreen.donationPlatform.opencollective">OpenCollective</string>
-    <string name="supportUsScreen.currentlySupportedBy">Komikku は現在、%d 人以上の支援者の方々にご支援いただいています。皆様一人ひとりに心より感謝申し上げます。共に Komikku をさらに素晴らしいものにしていきましょう。</string>
+    <string name="supportUsScreen.currentlySupportedBy">KomaKit は現在、%d 人以上の支援者の方々にご支援いただいています。皆様一人ひとりに心より感謝申し上げます。共に KomaKit をさらに素晴らしいものにしていきましょう。</string>
     <string name="supportUsScreen.contactForDetailsMessage">代替案や関連するご質問については、Discord サーバーにご参加ください。</string>
     <string name="supportUsScreen.contactPlatform">Discord</string>
     <string name="donationCampaign.dismiss">閉じる</string>

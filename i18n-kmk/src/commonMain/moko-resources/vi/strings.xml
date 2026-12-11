@@ -170,7 +170,6 @@
     <string name="pref_fetch_manga_chapters_on_add_description">Tự động tải danh sách chương của một bộ truyện tranh mới khi thêm vào thư viện</string>
     <string name="pref_show_empty_categories_search">Hiển thị các danh mục trống trong quá trình tìm kiếm/lọc</string>
     <string name="pref_fetch_manga_metadata_on_add">Tải siêu dữ liệu khi thêm vào thư viện</string>
-    <string name="pref_discord_show_discord_button_summary">Hiển thị nút để tham gia máy chủ Discord</string>
     <string name="pref_fetch_manga_chapters_on_add">Tải xuống các chương khi thêm vào thư viện</string>
     <string name="pref_webdav_url">URL máy chủ WebDAV</string>
     <string name="pref_webdav_url_summ">Nhập địa chỉ máy chủ WebDAV</string>
@@ -195,7 +194,7 @@
     <string name="discord_accounts">Tài khoản Discord</string>
     <string name="active_account">Tài khoản đang hoạt động</string>
     <string name="login_failed">Đăng nhập không thành công</string>
-    <string name="discord_app_description">Komikku - ứng dụng đọc truyện tranh</string>
+    <string name="discord_app_description">KomaKit - ứng dụng đọc truyện tranh</string>
     <string name="pref_discord_custom_message_summary">Tin nhắn tùy chỉnh sẽ được hiển thị trên Discord</string>
     <string name="pref_discord_show_progress">Hiển thị tiến độ</string>
     <string name="pref_discord_show_progress_summary">Hiển thị chương đang đọc hiện tại</string>
@@ -203,6 +202,5 @@
     <string name="pref_discord_show_buttons">Hiển thị các nút</string>
     <string name="pref_discord_show_buttons_summary">Hiển thị các nút để tải ứng dụng hoặc tham gia máy chủ Discord</string>
     <string name="pref_discord_show_download_button_summary">Hiển thị nút để tải ứng dụng xuống</string>
-    <string name="pref_discord_show_discord_button">Hiển thị nút Discord</string>
     <string name="pref_category_discord_customization">Cài đặt cá nhân hóa Discord</string>
 </resources>

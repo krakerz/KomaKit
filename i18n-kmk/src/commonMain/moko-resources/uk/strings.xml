@@ -149,7 +149,6 @@
     <string name="discord_status_scrolling">Прокрутка</string>
     <string name="discord_status_messing">Обмін інформацією з</string>
     <string name="pref_discord_show_download_button">Показувати кнопку завантаження</string>
-    <string name="pref_discord_show_discord_button_summary">Відображає кнопку для приєднання до серверу Discord</string>
     <string name="pref_discord_incognito_summary">Перезаписувати, коли ввімкнено режим інкогніто</string>
     <string name="pref_discord_idle">🌙 Очікування</string>
     <string name="login_failed">Не вдалося увійти</string>
@@ -166,7 +165,6 @@
     <string name="pref_discord_show_buttons">Показати кнопки</string>
     <string name="pref_discord_show_buttons_summary">Показувати кнопки для завантаження програми або приєднання до сервера Discord</string>
     <string name="pref_discord_show_download_button_summary">Відображає кнопку для завантаження програми</string>
-    <string name="pref_discord_show_discord_button">Показувати кнопку Discord</string>
     <string name="pref_discord_online">🟢 Online</string>
     <string name="pref_discord_incognito">Режим інкогніто Discord</string>
     <string name="pref_discord_show_progress">Показувати поступ</string>

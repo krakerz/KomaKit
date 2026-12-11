@@ -174,7 +174,7 @@
     <string name="discord_status_scrolling">Scrollt durch</string>
     <string name="discord_status_messing">Experimentiert mit</string>
     <string name="discord_download_button">Auf %s lesen</string>
-    <string name="discord_app_description">Komikku - eine App zum Lesen von Manga</string>
+    <string name="discord_app_description">KomaKit - eine App zum Lesen von Manga</string>
     <string name="discord_accounts">Discord-Accounts</string>
     <string name="pref_category_discord_customization">Anpassung von Discord RPC</string>
     <string name="pref_discord_custom_message">Benutzerdefinierte Nachricht</string>
@@ -187,8 +187,6 @@
     <string name="pref_discord_show_buttons_summary">Schaltflächen zum Download der App oder zum Beitritt des Discord-Servers anzeigen</string>
     <string name="pref_discord_show_download_button">Schaltfläche zum Download anzeigen</string>
     <string name="pref_discord_show_download_button_summary">Zeigt eine Schaltfläche zum Download der App an</string>
-    <string name="pref_discord_show_discord_button">Discord-Schaltfläche anzeigen</string>
-    <string name="pref_discord_show_discord_button_summary">Zeigt eine Schaltfläche zum Beitritt des Servers an</string>
     <string name="pref_discord_online">🟢 Online</string>
     <string name="discord_status_description">%1$s %2$s</string>
     <string name="pref_discord_rpc">Discord Rich Presence</string>

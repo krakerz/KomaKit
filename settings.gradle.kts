@@ -27,7 +27,7 @@ dependencyResolutionManagement {
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
-rootProject.name = "Komikku"
+rootProject.name = "KomaKit"
 include(":app")
 include(":core-metadata")
 include(":core:archive")
@@ -47,4 +47,6 @@ include(":presentation-core")
 include(":presentation-widget")
 include(":source-api")
 include(":source-local")
+include(":plugin-api")
+include(":plugin-host")
 include(":telemetry")

@@ -144,7 +144,6 @@
     <string name="pref_discord_show_progress">Pokaż postęp</string>
     <string name="pref_discord_show_buttons">Pokaż przyciski</string>
     <string name="pref_discord_show_download_button_summary">Wyświetla przycisk do pobrania aplikacji</string>
-    <string name="pref_discord_show_discord_button">Pokaż przycisk Discorda</string>
     <string name="pref_discord_online">🟢 Online</string>
     <string name="pref_theme_cover_based_style_fidelity">Fidelity</string>
     <string name="special_services">Usługi specjalne</string>
@@ -160,7 +159,6 @@
     <string name="pref_discord_incognito_summary">Zastąpione, gdy włączony jest tryb incognito</string>
     <string name="pref_discord_show_buttons_summary">Wyświetlaj przyciski, aby pobrać aplikację lub dołączyć do serwera Discorda</string>
     <string name="pref_discord_show_download_button">Pokaż przycisk Pobierz</string>
-    <string name="pref_discord_show_discord_button_summary">Wyświetla przycisk dołączenia do serwera Discorda</string>
     <string name="pref_top_align_cover_summary">Pokaż okładkę wyrównaną do góry obok informacji anime</string>
     <string name="custom_theme_palette_outrun">Outrun</string>
     <string name="no_accounts_found">Nie znaleziono kont</string>

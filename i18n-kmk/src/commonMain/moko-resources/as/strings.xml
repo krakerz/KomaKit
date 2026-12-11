@@ -160,13 +160,11 @@
     <string name="pref_discord_show_timestamp">সময় দেখুৱাওক</string>
     <string name="pref_discord_show_buttons">বাটন দেখুৱাওক</string>
     <string name="pref_discord_show_buttons_summary">এপ ডাউনলোড বা ডিস্ক’ৰ্ড চাৰ্ভাৰত যোগদানৰ বাটন দেখুৱাওক</string>
-    <string name="pref_discord_show_discord_button">ডিস্ক’ৰ্ড বাটন দেখুৱাওক</string>
     <string name="pref_category_discord_incognito">আৰ পি চি ইনকগনিটো</string>
     <string name="pref_discord_show_download_button">ডাউনলোড বাটন দেখুৱাওক</string>
     <string name="pref_discord_show_download_button_summary">এপ ডাউনলোডৰ বাবে এটা বাটন দেখুৱায়</string>
     <string name="pref_discord_incognito">ডিস্ক’ৰ্ড ইনকগনিটো মোড</string>
     <string name="discord_status_messing">খেলা-ধূলা কৰি আছে</string>
-    <string name="pref_discord_show_discord_button_summary">ডিস্ক’ৰ্ড চাৰ্ভাৰত যোগদানৰ বাবে এটা বাটন দেখুৱায়</string>
     <string name="show_chapters_titles_subtitle">আপুনি পঢ়ি থকা অধ্যায়ৰ শিৰোনাম দেখুৱাওক</string>
     <string name="pref_enable_discord_rpc">ডিস্ক’ৰ্ড ৰিচ প্ৰেজেন্স সক্ৰিয় কৰক</string>
     <string name="pref_discord_status">ডিস্ক’ৰ্ডৰ স্থিতি</string>

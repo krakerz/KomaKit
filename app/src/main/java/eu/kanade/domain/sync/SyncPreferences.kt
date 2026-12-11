@@ -23,7 +23,7 @@ class SyncPreferences(
     val webDavUrl: Preference<String> = preferenceStore.getString("connection_webdav_url", "")
     val webDavUsername: Preference<String> = preferenceStore.getString("connection_webdav_username", "")
     val webDavPassword: Preference<String> = preferenceStore.getString("connection_webdav_password", "")
-    val webDavFolder: Preference<String> = preferenceStore.getString("connection_webdav_folder", "komikku")
+    val webDavFolder: Preference<String> = preferenceStore.getString("connection_webdav_folder", "komakit")
     // KMK <--
 
     val googleDriveAccessToken: Preference<String> = preferenceStore.getString(

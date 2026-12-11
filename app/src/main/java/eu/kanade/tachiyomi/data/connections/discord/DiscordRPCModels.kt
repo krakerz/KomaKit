@@ -7,7 +7,7 @@
 package eu.kanade.tachiyomi.data.connections.discord
 
 import dev.icerock.moko.resources.StringResource
-import eu.kanade.tachiyomi.util.system.isPreviewBuildType
+import eu.kanade.tachiyomi.BuildConfig
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -17,15 +17,13 @@ import tachiyomi.i18n.kmk.KMR
 // Constant for logging tag
 const val RICH_PRESENCE_TAG = "discord_rpc"
 
-// Constant for application id
-internal const val RICH_PRESENCE_APPLICATION_ID = "1424627741256585271"
+// Application id from the build config (komakit.discord.appId); blank hides Discord and keeps the RPC service off
+internal val RICH_PRESENCE_APPLICATION_ID: String = BuildConfig.DISCORD_APP_ID
 
 // KMK -->
 val DOWNLOAD_BUTTON_LABEL_RES = KMR.strings.discord_download_button
 // KMK <--
-const val DOWNLOAD_BUTTON_URL = "https://komikku-app.github.io/download/"
-const val DISCORD_BUTTON_LABEL = "Discord"
-const val DISCORD_BUTTON_URL = "https://discord.gg/85jB7V5AJR"
+const val DOWNLOAD_BUTTON_URL = "https://github.com/krakerz/KomaKit/releases"
 
 @Serializable
 data class Activity(
@@ -189,30 +187,18 @@ enum class DiscordScreen(
     val text: StringResource,
     val details: StringResource,
     // KMK <--
-    val imageUrl: String,
+    // Discord asset path (`emojis/<id>.webp?...`) in the app's own Discord application; null until KomaKit has one
+    val imageUrl: String? = null,
 ) {
     // KMK -->
-    APP(MR.strings.app_name, KMR.strings.discord_status_using, KOMIKKU_IMAGE),
-    LIBRARY(MR.strings.label_library, KMR.strings.discord_status_browsing, LIBRARY_IMAGE_URL),
-    UPDATES(MR.strings.label_recent_updates, KMR.strings.discord_status_scrolling, UPDATES_IMAGE_URL),
-    HISTORY(MR.strings.label_recent_manga, KMR.strings.discord_status_scrolling, HISTORY_IMAGE_URL),
-    BROWSE(MR.strings.label_sources, KMR.strings.discord_status_browsing, BROWSE_IMAGE_URL),
-    MORE(MR.strings.label_settings, KMR.strings.discord_status_messing, MORE_IMAGE_URL),
-    WEBVIEW(MR.strings.action_web_view, KMR.strings.discord_status_browsing, WEBVIEW_IMAGE_URL),
-    MANGA(MR.strings.manga, MR.strings.reading, MANGA_IMAGE_URL),
+    APP(MR.strings.app_name, KMR.strings.discord_status_using),
+    LIBRARY(MR.strings.label_library, KMR.strings.discord_status_browsing),
+    UPDATES(MR.strings.label_recent_updates, KMR.strings.discord_status_scrolling),
+    HISTORY(MR.strings.label_recent_manga, KMR.strings.discord_status_scrolling),
+    BROWSE(MR.strings.label_sources, KMR.strings.discord_status_browsing),
+    MORE(MR.strings.label_settings, KMR.strings.discord_status_messing),
+    WEBVIEW(MR.strings.action_web_view, KMR.strings.discord_status_browsing),
+    MANGA(MR.strings.manga, MR.strings.reading),
     // KMK <--
 }
-
-// Constants for standard Rich Presence image urls
-private const val KOMIKKU_IMAGE_URL = "emojis/1365538288894738532.webp?quality=lossless"
-private const val KOMIKKU_PREVIEW_IMAGE_URL = "emojis/1365538288894738532.webp?quality=lossless"
-
-private val KOMIKKU_IMAGE = if (isPreviewBuildType) KOMIKKU_PREVIEW_IMAGE_URL else KOMIKKU_IMAGE_URL
-private const val LIBRARY_IMAGE_URL = "emojis/1365262809050644591.webp?quality=lossless"
-private const val UPDATES_IMAGE_URL = "emojis/1365261957883625492.webp?quality=lossless"
-private const val HISTORY_IMAGE_URL = "emojis/1365262076787949598.webp?quality=lossless"
-private const val BROWSE_IMAGE_URL = "emojis/1365263374992146576.webp?quality=lossless"
-private const val MORE_IMAGE_URL = "emojis/1365261438276599849.webp?quality=lossless"
-private const val WEBVIEW_IMAGE_URL = "emojis/1365262268811579443.webp?quality=lossless"
-private const val MANGA_IMAGE_URL = "emojis/1365263962622529576.webp?quality=lossless"
 // <-- AM (DISCORD)

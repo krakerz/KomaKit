@@ -142,7 +142,6 @@
     <string name="pref_discord_show_buttons">Mostra pulsanti</string>
     <string name="pref_discord_show_progress">Mostra progressi</string>
     <string name="pref_discord_show_download_button">Mostra il pulsante di download</string>
-    <string name="pref_discord_show_discord_button">Mostra pulsante Discord</string>
     <string name="action_filter_non_library_entries">Voci non in libreria</string>
     <string name="pref_discord_show_timestamp_summary">Mostra il tempo di attività</string>
     <string name="discord_download_button">Leggi su %s</string>
@@ -168,7 +167,6 @@
     <string name="show_chapters_titles_title">Mostra i titoli dei capitoli</string>
     <string name="show_chapters_titles_subtitle">Mostra il titolo del capitolo che stai leggendo</string>
     <string name="special_services">Servizi speciali</string>
-    <string name="pref_discord_show_discord_button_summary">Mostra un pulsante per entrare nel server Discord</string>
     <string name="pref_category_connections">Collegamenti</string>
     <string name="pref_discord_configuration">Apri per configurare Discord RPC</string>
     <string name="error_opening_folder">Impossibile aprire la cartella</string>
@@ -193,7 +191,7 @@
     <string name="pref_enable_discord_rpc">Abilita Discord Rich Presence</string>
     <string name="pref_discord_incognito_summary">Sovrascritto quando la modalità in incognito è attiva</string>
     <string name="pref_discord_incognito_categories_details">Le voci in categorie incluse non verranno visualizzate su Discord</string>
-    <string name="discord_app_description">Komikku - un\'app per leggere manga</string>
+    <string name="discord_app_description">KomaKit - un\'app per leggere manga</string>
     <string name="pref_discord_show_buttons_summary">Visualizza i pulsanti per scaricare l\'app o unirsi al server Discord</string>
     <string name="pref_webtoon_scale_type">Regolazione automatica su schermi larghi</string>
     <string name="pref_track_on_add_library">Apri il menu tracciamento quando aggiungi una voce alla libreria</string>

@@ -151,7 +151,7 @@
     <string name="discord_status_scrolling">Nagso-scroll sa</string>
     <string name="discord_status_messing">Nagsusubok-subok sa</string>
     <string name="discord_download_button">Nagbabasa sa %s</string>
-    <string name="discord_app_description">Komikku - isang manga reader app</string>
+    <string name="discord_app_description">KomaKit - isang manga reader app</string>
     <string name="pref_category_discord_customization">Pag-customize ng Discord</string>
     <string name="pref_discord_custom_message">Custom na mensahe</string>
     <string name="pref_discord_custom_message_summary">Custom na mensahe na ipapakita sa Discord</string>
@@ -163,8 +163,6 @@
     <string name="pref_discord_show_buttons_summary">Ipakita ang mga button para i-download ang app o sumali sa Discord Server</string>
     <string name="pref_discord_show_download_button">Ipakita ang Download Button</string>
     <string name="pref_discord_show_download_button_summary">Ipinapakita ang button upang ma-download ang app</string>
-    <string name="pref_discord_show_discord_button">Ipakita ang Discord na Button</string>
-    <string name="pref_discord_show_discord_button_summary">Ipinapakita ang button na sumali sa Discord Server</string>
     <string name="job_failed_schedule_update_check">Nabigong mag-iskedyul ng awtomatikong pag-update sa aklatan: %s</string>
     <string name="job_failed_schedule_backup_check">Nabigong mag-iskedyul ng awtomatikong pag-backup: %s</string>
     <string name="pref_discord_online">🟢 Naka-online</string>

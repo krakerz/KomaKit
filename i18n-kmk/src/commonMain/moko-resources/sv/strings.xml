@@ -131,8 +131,6 @@
     <string name="pref_discord_show_progress">Visa framsteg</string>
     <string name="pref_enable_discord_rpc">Aktivera Discord Rich Presence</string>
     <string name="pref_discord_dnd">⛔ Stör ej</string>
-    <string name="pref_discord_show_discord_button">Visa Discord-knapp</string>
-    <string name="pref_discord_show_discord_button_summary">Visar en knapp för att ansluta till Discord-servern</string>
     <string name="pref_discord_rpc">Discord Rich Presence</string>
     <string name="show_chapters_titles_subtitle">Visa titeln på avsnittet du tittar på</string>
     <string name="pref_theme_cover_based_style_fidelity">Fidelity</string>

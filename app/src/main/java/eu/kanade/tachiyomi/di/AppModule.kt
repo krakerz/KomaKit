@@ -41,6 +41,7 @@ import net.zetetic.database.sqlcipher.driver.SQLCipherDriver
 import nl.adaptivity.xmlutil.XmlDeclMode
 import nl.adaptivity.xmlutil.core.XmlVersion
 import nl.adaptivity.xmlutil.serialization.XML
+import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.core.common.storage.AndroidStorageFolderProvider
 import tachiyomi.core.common.storage.UniFileTempFileManager
 import tachiyomi.data.AndroidDatabaseHandler
@@ -204,6 +205,8 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { ConnectionsManager() }
         // <-- AM (CONNECTIONS)
 
+        addSingletonFactory { PluginHost(app, get()) }
+
         // Asynchronously init expensive components for a faster cold start
         ContextCompat.getMainExecutor(app).execute {
             get<NetworkHelper>()
@@ -217,6 +220,8 @@ class AppModule(val app: Application) : InjektModule {
             // SY -->
             get<GetCustomMangaInfo>()
             // SY <--
+
+            get<PluginHost>().start()
         }
 
         addSingletonFactory { GoogleDriveService(app) }

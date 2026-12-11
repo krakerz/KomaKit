@@ -18,7 +18,8 @@ class PluginSpotless : Plugin<Project> {
         spotless {
             kotlin {
                 target("src/**/*.kt")
-                ktlint(ktlintVersion)
+                // KomaKit packages use the rie_zel.* app id prefix, which the package-name rule rejects
+                ktlint(ktlintVersion).editorConfigOverride(mapOf("ktlint_standard_package-name" to "disabled"))
                 trimTrailingWhitespace()
                 endWithNewline()
             }

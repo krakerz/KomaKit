@@ -176,7 +176,7 @@
     <string name="discord_status_scrolling">Пролистывает</string>
     <string name="discord_status_messing">Играется с</string>
     <string name="discord_download_button">Читайте в %s</string>
-    <string name="discord_app_description">Komikku - приложение для чтения манги</string>
+    <string name="discord_app_description">KomaKit - приложение для чтения манги</string>
     <string name="pref_category_discord_customization">Кастомизация Discord</string>
     <string name="pref_discord_custom_message">Пользовательское сообщение</string>
     <string name="pref_discord_custom_message_summary">Пользовательское сообщение, которое будет показано в Discord</string>
@@ -188,8 +188,6 @@
     <string name="pref_discord_show_buttons_summary">Показывает кнопки для загрузки приложения и присоединения к серверу Discord</string>
     <string name="pref_discord_show_download_button">Показывать кнопку загрузки</string>
     <string name="pref_discord_show_download_button_summary">Показывает кнопку для загрузки приложения</string>
-    <string name="pref_discord_show_discord_button">Показывать кнопку Discord</string>
-    <string name="pref_discord_show_discord_button_summary">Показывает кнопку для присоединения к серверу Discord</string>
     <string name="job_failed_schedule_update_check">Не удалось запланировать автоматическое обновление библиотеки: %s</string>
     <string name="job_failed_schedule_backup_check">Не удалось запланировать автоматический бэкап: %s</string>
     <string name="pref_webdav_folder_summ">Приложение будет хранить данные в этой папке</string>

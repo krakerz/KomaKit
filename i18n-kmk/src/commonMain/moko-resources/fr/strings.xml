@@ -178,7 +178,7 @@
     <string name="discord_status_scrolling">Fait défiler</string>
     <string name="discord_status_messing">Bidouille avec</string>
     <string name="discord_download_button">Lit sur %s</string>
-    <string name="discord_app_description">Komikku - une application de lecture de mangas</string>
+    <string name="discord_app_description">KomaKit - une application de lecture de mangas</string>
     <string name="pref_category_discord_customization">Personnalisation de Discord</string>
     <string name="pref_discord_custom_message">Message personnalisé</string>
     <string name="pref_discord_custom_message_summary">Message personnalisé qui s\'affichera sur Discord</string>
@@ -190,8 +190,6 @@
     <string name="pref_discord_show_buttons_summary">Afficher les boutons pour télécharger l\'application ou rejoindre le serveur Discord</string>
     <string name="pref_discord_show_download_button">Afficher le bouton Télécharger</string>
     <string name="pref_discord_show_download_button_summary">Afficher un bouton pour télécharger l\'application</string>
-    <string name="pref_discord_show_discord_button">Afficher le bouton Discord</string>
-    <string name="pref_discord_show_discord_button_summary">Afficher un bouton pour rejoindre le serveur Discord</string>
     <string name="web_dav">WebDAV</string>
     <string name="pref_webdav_username">Nom d\'utilisateur</string>
     <string name="pref_webdav_password">Mot de passe</string>

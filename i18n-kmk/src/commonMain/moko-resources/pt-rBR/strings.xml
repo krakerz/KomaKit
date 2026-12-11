@@ -156,7 +156,6 @@
     <string name="discord_accounts">Contas do Discord</string>
     <string name="no_accounts_found">Nenhuma conta encontrada</string>
     <string name="login_failed">Falha ao logar</string>
-    <string name="pref_discord_show_discord_button_summary">Exibe um botão para entrar no servidor do Discord</string>
     <string name="pref_category_discord_incognito">RPC Incognito</string>
     <string name="discord_status_browsing">Navegação</string>
     <string name="discord_status_scrolling">Rolagem através</string>
@@ -164,7 +163,6 @@
     <string name="pref_discord_show_timestamp">Mostrar hora</string>
     <string name="pref_discord_show_buttons">Mostrar botões</string>
     <string name="pref_discord_show_buttons_summary">Exibir botões para baixar o aplicativo ou entrar no servidor do Discord</string>
-    <string name="pref_discord_show_discord_button">Mostrar botão do Discord</string>
     <string name="special_services">Serviços Especiais</string>
     <string name="pref_category_connections">Conexões</string>
     <string name="pref_connections_summary">Discord, mais novidades em breve...</string>
@@ -207,7 +205,7 @@
     <string name="job_failed_schedule_backup_check">Falha ao agendar o backup automático: %s</string>
     <string name="pref_discord_configuration">Abrir para configurar o RPC do Discord</string>
     <string name="show_chapters_titles_title">Mostrar títulos dos capítulos</string>
-    <string name="discord_app_description">Komikku – um aplicativo para leitura de mangás</string>
+    <string name="discord_app_description">KomaKit – um aplicativo para leitura de mangás</string>
     <string name="pref_discord_show_progress_summary">Exibir o capítulo que estou lendo no momento</string>
     <string name="pref_discord_show_timestamp_summary">Exibir tempo de atividade</string>
 </resources>

@@ -119,8 +119,6 @@
     <string name="custom_theme_palette_bubblegum">Bubblegum</string>
     <string name="discord_accounts">Discord účty</string>
     <string name="pref_discord_custom_message_summary">Vlastní zpráva, která bude zobrazena na Discordu</string>
-    <string name="pref_discord_show_discord_button">Zobrazit Discord tlačítko</string>
-    <string name="pref_discord_show_discord_button_summary">Zobrazí tlačítko pro připojení k Discord serveru</string>
     <string name="custom_theme_palette_outrun">Outrun</string>
     <string name="custom_theme_palette_pop">Pop</string>
     <string name="pref_connections_summary">Discord, více k nám.</string>

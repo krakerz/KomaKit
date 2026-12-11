@@ -142,7 +142,6 @@
     <string name="pref_discord_show_buttons">Vis Knapper</string>
     <string name="pref_discord_show_buttons_summary">Vis knapper til at downloade appen, eller deltag i Discord serveren</string>
     <string name="pref_discord_show_download_button">Vis Download-Knap</string>
-    <string name="pref_discord_show_discord_button_summary">Viser en knap til at deltage i Discord serveren</string>
     <string name="pref_theme_cover_based_style_tonalspot">Tonal Spot</string>
     <string name="pref_top_align_cover_summary">Vis coveret justeret til toppen sammen med anime info</string>
     <string name="custom_theme_palette_outrun">Outrun</string>
@@ -153,7 +152,6 @@
     <string name="show_chapters_titles_subtitle">Vis titlen på den episode du ser</string>
     <string name="active_account">Aktiv Konto</string>
     <string name="pref_category_discord_customization">Discord Tilpasning</string>
-    <string name="pref_discord_show_discord_button">Vis Discord Knap</string>
     <string name="pref_category_discord_incognito">RPC Incognito</string>
     <string name="pref_discord_incognito">Discord Inkognito tilstand</string>
     <string name="pref_discord_show_progress">Vis Fremskridt</string>
