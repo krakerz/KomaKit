@@ -38,6 +38,18 @@ import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.plugin.PageOverlayState
+import eu.kanade.tachiyomi.ui.reader.plugin.PluginBoxDialogState
+import eu.kanade.tachiyomi.ui.reader.plugin.PluginOverlayBarState
+import eu.kanade.tachiyomi.ui.reader.plugin.PluginOverlayController
+import eu.kanade.tachiyomi.ui.reader.plugin.ReaderPluginActionUi
+import eu.kanade.tachiyomi.ui.reader.plugin.ReaderPluginActions
+import eu.kanade.tachiyomi.ui.reader.plugin.RenderBox
+import eu.kanade.tachiyomi.ui.reader.plugin.contentTypeFor
+import eu.kanade.tachiyomi.ui.reader.plugin.pageContext
+import eu.kanade.tachiyomi.ui.reader.plugin.prefetchWindow
+import eu.kanade.tachiyomi.ui.reader.plugin.readBounds
+import eu.kanade.tachiyomi.ui.reader.plugin.sessionContext
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
@@ -57,10 +69,13 @@ import exh.source.getMainSource
 import exh.source.isEhBasedManga
 import exh.util.defaultReaderType
 import exh.util.mangaType
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -75,6 +90,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
+import rie_zel.komakit.plugin.api.model.PageContext
+import rie_zel.komakit.plugin.api.model.ReadingSessionEvent
+import rie_zel.komakit.plugin.api.model.SessionContext
+import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.core.common.preference.toggle
 import tachiyomi.core.common.storage.UniFileTempFileManager
 import tachiyomi.core.common.util.lang.launchIO
@@ -145,6 +164,24 @@ class ReaderViewModel @JvmOverloads constructor(
 
     private val eventChannel = Channel<Event>()
     val eventFlow = eventChannel.receiveAsFlow()
+
+    private val pluginHost: PluginHost = Injekt.get()
+    val pluginOverlay = PluginOverlayController(pluginHost::overlayPlugins, viewModelScope)
+    private val pluginActions = ReaderPluginActions(pluginHost::actionPlugins, viewModelScope)
+
+    init {
+        pluginOverlay.barState
+            .onEach { bar -> mutableState.update { it.copy(pluginOverlay = bar) } }
+            .launchIn(viewModelScope)
+        pluginActions.actions
+            .onEach { list -> mutableState.update { it.copy(pluginActions = list) } }
+            .launchIn(viewModelScope)
+        if (manga != null) {
+            val type = currentContentType()
+            pluginOverlay.setContentType(type)
+            pluginActions.setContentType(type)
+        }
+    }
 
     /**
      * The manga loaded in the reader. It can be null when instantiated for a short time.
@@ -389,11 +426,15 @@ class ReaderViewModel @JvmOverloads constructor(
     override fun onCleared() {
         val currentChapters = state.value.viewerChapters
         if (currentChapters != null) {
+            currentSession(currentChapters.currChapter)?.let {
+                pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterClosed(it))
+            }
             currentChapters.unref()
             chapterToDownload?.let {
                 downloadManager.addDownloadsToStartOfQueue(listOf(it))
             }
         }
+        pluginOverlay.clear()
     }
 
     /**
@@ -544,6 +585,7 @@ class ReaderViewModel @JvmOverloads constructor(
             chapterList.getOrNull(chapterPos + 1),
         )
 
+        val previous = state.value.viewerChapters?.currChapter
         withUIContext {
             mutableState.update {
                 // Add new references first to avoid unnecessary recycling
@@ -556,6 +598,12 @@ class ReaderViewModel @JvmOverloads constructor(
                     bookmarked = newChapters.currChapter.chapter.bookmark,
                 )
             }
+        }
+        if (previous?.chapter?.id != chapter.chapter.id) {
+            previous?.let { prev ->
+                currentSession(prev)?.let { pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterClosed(it)) }
+            }
+            currentSession(chapter)?.let { pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterOpened(it)) }
         }
         return newChapters
     }
@@ -666,6 +714,9 @@ class ReaderViewModel @JvmOverloads constructor(
         mutableState.update {
             it.copy(viewer = viewer)
         }
+        val type = currentContentType()
+        pluginOverlay.setContentType(type)
+        pluginActions.setContentType(type)
     }
 
     /**
@@ -685,6 +736,15 @@ class ReaderViewModel @JvmOverloads constructor(
 
         val selectedChapter = page.chapter
         val pages = selectedChapter.pages ?: return
+
+        currentSession(selectedChapter)?.let {
+            pluginHost.dispatchSessionEvent(ReadingSessionEvent.PageChanged(it, page.index, pages.size))
+        }
+        pluginOverlay.prefetch(
+            prefetchWindow(pages, page, readerPreferences.preloadSize.get()).mapNotNull { next ->
+                pluginPageContext(next, withBounds = false)?.let { next to it }
+            },
+        )
 
         // Save last page read and mark as read if needed
         viewModelScope.launchNonCancellable {
@@ -1182,6 +1242,66 @@ class ReaderViewModel @JvmOverloads constructor(
         mutableState.update { it.copy(dialog = null) }
     }
 
+    fun togglePluginOverlay() {
+        pluginOverlay.toggleVisible()
+    }
+
+    fun onPluginAction(pluginId: String, actionId: String) {
+        pluginActions.onAction(pluginId, actionId, currentSession(state.value.currentChapter))
+    }
+
+    fun openPluginBox(box: RenderBox) {
+        mutableState.update { it.copy(dialog = Dialog.PluginBox(PluginBoxDialogState(box))) }
+    }
+
+    fun retranslatePluginBox() {
+        val dialog = state.value.dialog as? Dialog.PluginBox ?: return
+        if (dialog.state.busy) return
+        val box = dialog.state.box
+        updatePluginBox(dialog.state.copy(busy = true, error = null))
+        viewModelScope.launch {
+            val result = try {
+                pluginOverlay.retranslate(box)?.let { PluginBoxDialogState(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.WARN, e) { "Plugin box re-translation failed" }
+                PluginBoxDialogState(box, error = e.message ?: e::class.java.simpleName)
+            }
+            updatePluginBox(result ?: PluginBoxDialogState(box))
+        }
+    }
+
+    /** Only touches the dialog while the plugin box is still the one showing. */
+    private fun updatePluginBox(new: PluginBoxDialogState) {
+        mutableState.update {
+            if (it.dialog is Dialog.PluginBox) it.copy(dialog = Dialog.PluginBox(new)) else it
+        }
+    }
+
+    /** The merged overlay of all overlay plugins for [page]; collect it from the page's view. */
+    fun pluginOverlayFor(page: ReaderPage): StateFlow<PageOverlayState> =
+        pluginOverlay.overlay(page) { pluginPageContext(page, withBounds = true) }
+
+    private fun currentContentType() = contentTypeFor(getMangaReadingMode())
+
+    /** The manga a chapter belongs to (merged entries have several). */
+    private fun mangaOf(chapter: ReaderChapter): Manga? =
+        state.value.mergedManga?.get(chapter.chapter.manga_id) ?: manga
+
+    private fun currentSession(chapter: ReaderChapter?): SessionContext? {
+        chapter ?: return null
+        val manga = mangaOf(chapter) ?: return null
+        return sessionContext(manga, chapter.chapter, currentContentType(), incognitoMode)
+    }
+
+    private fun pluginPageContext(page: ReaderPage, withBounds: Boolean): PageContext? {
+        val manga = mangaOf(page.chapter) ?: return null
+        val (width, height) = if (withBounds) page.stream?.let(::readBounds) ?: (0 to 0) else (0 to 0)
+        val language = sourceManager.get(manga.source)?.lang
+        return pageContext(manga, page.chapter, page, currentContentType(), language, width, height)
+    }
+
     fun setBrightnessOverlayValue(value: Int) {
         mutableState.update { it.copy(brightnessOverlayValue = value) }
     }
@@ -1503,6 +1623,8 @@ class ReaderViewModel @JvmOverloads constructor(
         val isAutoScrollEnabled: Boolean = false,
         val ehAutoscrollFreq: String = "",
         // SY <--
+        val pluginOverlay: PluginOverlayBarState = PluginOverlayBarState(),
+        val pluginActions: ImmutableList<ReaderPluginActionUi> = persistentListOf(),
     ) {
         val currentChapter: ReaderChapter?
             get() = viewerChapters?.currChapter
@@ -1533,6 +1655,8 @@ class ReaderViewModel @JvmOverloads constructor(
         data object RetryAllHelp : Dialog
         data object BoostPageHelp : Dialog
         // SY <--
+
+        data class PluginBox(val state: PluginBoxDialogState) : Dialog
     }
 
     sealed interface Event {

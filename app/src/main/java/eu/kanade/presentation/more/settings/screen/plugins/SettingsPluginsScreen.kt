@@ -1,0 +1,427 @@
+package eu.kanade.presentation.more.settings.screen.plugins
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.PreviewLightDark
+import androidx.compose.ui.unit.dp
+import cafe.adriel.voyager.core.model.rememberScreenModel
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.more.settings.Preference
+import eu.kanade.presentation.more.settings.screen.SearchableSettings
+import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import kotlinx.collections.immutable.persistentListOf
+import rie_zel.komakit.plugin.api.Capability
+import rie_zel.komakit.plugin.host.PluginStatus
+import rie_zel.komakit.plugin.host.TrustState
+import rie_zel.komakit.ui.icons.lucide.LucideIcons
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.presentation.core.components.material.Scaffold
+import tachiyomi.presentation.core.components.material.padding
+import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.screens.EmptyScreen
+import tachiyomi.presentation.core.screens.LoadingScreen
+import tachiyomi.presentation.core.util.secondaryItemAlpha
+
+object SettingsPluginsScreen : SearchableSettings {
+    @Suppress("unused")
+    private fun readResolve(): Any = SettingsPluginsScreen
+
+    @ReadOnlyComposable
+    @Composable
+    override fun getTitleRes() = KMR.strings.pref_category_plugins
+
+    @Composable
+    override fun getPreferences(): List<Preference> = listOf(
+        Preference.PreferenceItem.TextPreference(
+            title = stringResource(KMR.strings.pref_category_plugins),
+        ),
+        Preference.PreferenceItem.TextPreference(
+            title = stringResource(KMR.strings.action_revoke_trust),
+        ),
+    )
+
+    @Composable
+    override fun Content() {
+        val navigator = LocalNavigator.currentOrThrow
+        val screenModel = rememberScreenModel { PluginsScreenModel() }
+        val state by screenModel.state.collectAsState()
+
+        SettingsPluginsContent(
+            state = state,
+            onBack = navigator::pop,
+            onRefresh = screenModel::refresh,
+            onToggle = screenModel::onToggle,
+            onOpenSettings = { id -> navigator.push(PluginSettingsScreen(id)) },
+            onAskRevoke = screenModel::askRevoke,
+        )
+
+        when (val dialog = state.dialog) {
+            null -> {}
+            is PluginsDialog.Trust -> {
+                PluginTrustDialog(
+                    row = dialog.row,
+                    onConfirm = { screenModel.confirmTrust(dialog.row.id) },
+                    onDismissRequest = screenModel::dismissDialog,
+                )
+            }
+            is PluginsDialog.RevokeTrust -> {
+                PluginRevokeTrustDialog(
+                    row = dialog.row,
+                    onConfirm = { screenModel.confirmRevoke(dialog.row.id) },
+                    onDismissRequest = screenModel::dismissDialog,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsPluginsContent(
+    state: PluginsScreenState,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggle: (String, Boolean) -> Unit,
+    onOpenSettings: (String) -> Unit,
+    onAskRevoke: (PluginRowUi) -> Unit,
+) {
+    Scaffold(
+        topBar = { scrollBehavior ->
+            AppBar(
+                title = stringResource(KMR.strings.pref_category_plugins),
+                navigateUp = onBack,
+                actions = {
+                    AppBarActions(
+                        persistentListOf(
+                            AppBar.Action(
+                                title = stringResource(KMR.strings.plugins_refresh),
+                                icon = Icons.Outlined.Refresh,
+                                onClick = onRefresh,
+                            ),
+                        ),
+                    )
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { contentPadding ->
+        when {
+            state.loading -> {
+                LoadingScreen(modifier = Modifier.padding(contentPadding))
+            }
+            state.plugins.isEmpty() -> {
+                EmptyScreen(
+                    stringRes = KMR.strings.plugins_empty,
+                    modifier = Modifier.padding(contentPadding),
+                    help = {
+                        Text(
+                            text = stringResource(KMR.strings.plugins_empty_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.secondaryItemAlpha(),
+                        )
+                    },
+                )
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = contentPadding.calculateTopPadding(),
+                        bottom = contentPadding.calculateBottomPadding() + MaterialTheme.padding.medium,
+                    ),
+                ) {
+                    items(
+                        items = state.plugins,
+                        key = { it.id },
+                    ) { row ->
+                        PluginListItem(
+                            row = row,
+                            onToggle = { enabled -> onToggle(row.id, enabled) },
+                            onClick = { if (row.hasSettings) onOpenSettings(row.id) },
+                            onAskRevoke = { onAskRevoke(row) },
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginListItem(
+    row: PluginRowUi,
+    onToggle: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    onAskRevoke: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val canRevoke = row.origin == PluginOriginUi.EXTERNAL && row.trust == TrustState.TRUSTED
+    val switchEnabled = row.enabled || row.status is PluginStatus.Ready
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = row.hasSettings, onClick = onClick)
+            .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+            ) {
+                Text(
+                    text = row.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    text = row.version,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OriginChip(
+                text = when (row.origin) {
+                    PluginOriginUi.BUNDLED -> stringResource(KMR.strings.plugin_origin_bundled)
+                    PluginOriginUi.EXTERNAL -> row.packageName ?: stringResource(KMR.strings.plugin_origin_external)
+                },
+            )
+
+            if (row.description.isNotBlank()) {
+                Text(
+                    text = row.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            val statusText = when (val status = row.status) {
+                is PluginStatus.Incompatible -> stringResource(KMR.strings.plugin_status_incompatible, status.reason)
+                is PluginStatus.Error -> stringResource(KMR.strings.plugin_status_error, status.message)
+                PluginStatus.Ready -> if (row.trust == TrustState.UNTRUSTED) {
+                    stringResource(KMR.strings.plugin_untrusted)
+                } else {
+                    null
+                }
+            }
+            if (statusText != null) {
+                val isError = row.status !is PluginStatus.Ready
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (!isError) {
+                        Icon(
+                            imageVector = LucideIcons.ShieldAlert,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+        }
+
+        if (row.hasSettings) {
+            Icon(
+                imageVector = Icons.Outlined.Settings,
+                contentDescription = stringResource(KMR.strings.plugin_settings),
+                modifier = Modifier
+                    .padding(horizontal = MaterialTheme.padding.extraSmall)
+                    .size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (canRevoke) {
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = null,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(text = stringResource(KMR.strings.action_revoke_trust)) },
+                        onClick = {
+                            menuExpanded = false
+                            onAskRevoke()
+                        },
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(MaterialTheme.padding.extraSmall))
+        Switch(
+            checked = row.enabled,
+            onCheckedChange = onToggle,
+            enabled = switchEnabled,
+        )
+    }
+}
+
+@Composable
+private fun OriginChip(text: String) {
+    Surface(
+        shape = MaterialTheme.shapes.extraSmall,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@PreviewLightDark
+@Composable
+private fun SettingsPluginsEmptyPreview() {
+    TachiyomiPreviewTheme {
+        SettingsPluginsContent(
+            state = PluginsScreenState(loading = false, plugins = persistentListOf()),
+            onBack = {},
+            onRefresh = {},
+            onToggle = { _, _ -> },
+            onOpenSettings = {},
+            onAskRevoke = {},
+        )
+    }
+}
+
+@PreviewLightDark
+@Composable
+private fun SettingsPluginsListPreview() {
+    TachiyomiPreviewTheme {
+        SettingsPluginsContent(
+            state = PluginsScreenState(
+                loading = false,
+                plugins = persistentListOf(
+                    PluginRowUi(
+                        id = "demo",
+                        name = "Demo overlay (debug)",
+                        version = "0.1.0",
+                        description = "Bundled sample overlay plugin",
+                        origin = PluginOriginUi.BUNDLED,
+                        enabled = true,
+                        trust = TrustState.NOT_REQUIRED,
+                        status = PluginStatus.Ready,
+                        isActive = true,
+                        hasSettings = true,
+                        capabilities = persistentListOf(Capability.READER_OVERLAY, Capability.SETTINGS),
+                        packageName = null,
+                        signerFingerprint = null,
+                    ),
+                    PluginRowUi(
+                        id = "ext.trusted",
+                        name = "Fukidashi Translator",
+                        version = "1.2.0",
+                        description = "Live OCR and bubble translation",
+                        origin = PluginOriginUi.EXTERNAL,
+                        enabled = true,
+                        trust = TrustState.TRUSTED,
+                        status = PluginStatus.Ready,
+                        isActive = true,
+                        hasSettings = true,
+                        capabilities = persistentListOf(Capability.READER_OVERLAY, Capability.SETTINGS),
+                        packageName = "rie_zel.fukidashi",
+                        signerFingerprint = "AA:BB:CC",
+                    ),
+                    PluginRowUi(
+                        id = "ext.untrusted",
+                        name = "Community Tracker",
+                        version = "0.9.1",
+                        description = "Syncs progress to external tracker",
+                        origin = PluginOriginUi.EXTERNAL,
+                        enabled = false,
+                        trust = TrustState.UNTRUSTED,
+                        status = PluginStatus.Ready,
+                        isActive = false,
+                        hasSettings = false,
+                        capabilities = persistentListOf(Capability.TRACKER),
+                        packageName = "org.example.tracker",
+                        signerFingerprint = "11:22:33",
+                    ),
+                    PluginRowUi(
+                        id = "ext.incompatible",
+                        name = "Legacy Filter",
+                        version = "0.2.0",
+                        description = "Older API v0 plugin",
+                        origin = PluginOriginUi.EXTERNAL,
+                        enabled = false,
+                        trust = TrustState.TRUSTED,
+                        status = PluginStatus.Incompatible("Requires API v2"),
+                        isActive = false,
+                        hasSettings = false,
+                        capabilities = persistentListOf(Capability.BROWSE_FEATURE),
+                        packageName = "org.example.legacy",
+                        signerFingerprint = "44:55:66",
+                    ),
+                ),
+            ),
+            onBack = {},
+            onRefresh = {},
+            onToggle = { _, _ -> },
+            onOpenSettings = {},
+            onAskRevoke = {},
+        )
+    }
+}

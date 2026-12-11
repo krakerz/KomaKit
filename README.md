@@ -1,29 +1,48 @@
 # KomaKit
 
-Standalone Komikku-based manga reader with a modular plugin architecture.
+A standalone manga reader for Android, based on Komikku, with a plugin system.
 
 ## Description
 
-KomaKit forks Komikku as an independent base and introduces a unified plugin API (`komakit-plugin-api`) that supports both:
+Manga readers tend to ship every extra (translation, tracking, status integrations) inside the app or not at all. KomaKit takes Komikku as its base and adds a plugin layer: extras can be switched on or off, trusted or not, and show up in the reader as an overlay and toolbar buttons instead of being hard-wired into it.
 
-- **Bundled feature modules** — toggleable at runtime (lazy-initialized) for built-in capabilities such as Discord RPC, NSFW extras, and additional tracking packs.
-- **External `.apk` plugins** — installed separately and bridged via Android bound `Service` (AIDL/IPC), starting with a **Fukidashi** live-translation plugin using inpainting-style interactive overlays.
+## Features
 
-## Status
+- Everything the Komikku base offers: library, sources via Mihon-compatible extensions, reader (paged and webtoon), downloads, tracking
+- Plugins: Settings → Plugins lists built-in and installed plugins, each with on/off, trust and its own settings
+- Reader overlay for plugins in paged and webtoon modes, with an on/off button and tap-to-inspect
+- Plugin buttons in the reader's bottom bar
+- Tracker logins, Discord status and Google Drive sync through your own app keys (see [App keys](#app-keys))
+- In-app update check against this repository's GitHub Releases
 
-Step 1 done: the Komikku base is imported and rebranded (applicationId `rie_zel.komakit`, version 0.1.0). The plugin architecture is not implemented yet.
+Planned: a Fukidashi live-translation plugin and novel support. Neither is in the app yet.
 
-Based on Komikku commit 64cfa682 (2026-12-10), a one-time snapshot with no upstream tracking. Apache-2.0, see LICENSE.
+## Dependencies
+
+### Runtime
+
+- Android 8.0 (API 26) or newer
+
+### Build
+
+- JDK 21–25
+- Android SDK with platform 37.2 (`compileSdk`) and the NDK listed in `gradle/mihon.versions.toml`
+
+## Installation
+
+Download the APK for your device's ABI (`arm64-v8a` for most phones, `armeabi-v7a`, `x86`, `x86_64`) from [GitHub Releases](https://github.com/krakerz/KomaKit/releases). `KomaKit-v<version>.apk` without an ABI suffix is the universal build.
 
 ## Building from source
 
-Requirements: JDK 21–25 and the Android SDK (set `ANDROID_HOME` or `sdk.dir` in `local.properties`).
+From a clean clone, with the Android SDK found through `ANDROID_HOME` or `sdk.dir` in `local.properties`:
 
 ```
+git clone --recurse-submodules https://github.com/krakerz/KomaKit.git
+cd KomaKit
 ./gradlew assembleDebug
 ```
 
-Formatting check: `./gradlew spotlessCheck` (`spotlessApply` to fix).
+The plugin API lives in its own repository, [komakit-plugin-api](https://github.com/krakerz/komakit-plugin-api), linked as the `plugin-api` submodule; in an existing clone run `git submodule update --init`. The debug APKs end up in `app/build/outputs/apk/debug/`. Formatting check: `./gradlew spotlessCheck` (`spotlessApply` to fix). Unit tests: `./gradlew testDebugUnitTest`.
 
 ### App keys
 
@@ -31,7 +50,27 @@ Some tracker logins (Kitsu works out of the box), Discord status and Google Driv
 
 - Trackers: `komakit.mal.clientId`, `komakit.anilist.clientId`, `komakit.shikimori.clientId` + `komakit.shikimori.clientSecret`, `komakit.bangumi.clientId` + `komakit.bangumi.clientSecret`
 - Discord: `komakit.discord.appId`
-- Google Drive: a Google OAuth `client_secrets.json` in `app/src/main/assets/` (CI writes it from the `GOOGLE_CLIENT_SECRETS_JSON` secret)
+- Google Drive: a Google OAuth `client_secrets.json` in `app/src/main/assets/`
+
+### CI and releases
+
+GitHub Actions drafts a release from `CHANGELOG.md` on every push to `main` (`.github/workflows/`), and pull requests run the same build once, which the release reuses when the merged tree matches.
+
+- Required secrets (signing): `SIGNING_KEY` (base64 keystore), `ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`. Without them the release job fails instead of drafting an unsigned APK.
+- Optional secrets: `GOOGLE_CLIENT_SECRETS_JSON` (written to `client_secrets.json`) and the app keys `KOMAKIT_MAL_CLIENT_ID`, `KOMAKIT_ANILIST_CLIENT_ID`, `KOMAKIT_SHIKIMORI_CLIENT_ID`, `KOMAKIT_SHIKIMORI_CLIENT_SECRET`, `KOMAKIT_BANGUMI_CLIENT_ID`, `KOMAKIT_BANGUMI_CLIENT_SECRET`, `KOMAKIT_DISCORD_APP_ID`. A key that isn't set is simply left blank.
+
+## Usage
+
+- Add sources through extension repositories (Browse → Extensions), as in Mihon.
+- Turn plugins on, trust them and change their settings under Settings → Plugins; in the reader, plugin buttons sit in the bottom bar.
+
+## FAQ
+
+**Why are some trackers, Discord status or Google Drive sync missing?**
+They need app keys that belong to the build you run. Official builds without keys hide them; when building yourself, see [App keys](#app-keys).
+
+**Does it work with Mihon extensions?**
+Yes, KomaKit keeps Komikku's extension support.
 
 ## Credits
 

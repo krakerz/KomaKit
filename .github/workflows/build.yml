@@ -1,0 +1,206 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Looks for a successful PR check run from this repo that built exactly this
+  # tree. Found → release reuses its APKs; not found → build below.
+  find-build:
+    name: Find PR build
+    # Pinned image, 2026-12-11; check GitHub's runner-images list when it is retired.
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      run-id: ${{ steps.lookup.outputs.run-id }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - id: lookup
+        name: Find a reusable PR build
+        if: github.event_name == 'push'   # workflow_dispatch always builds
+        continue-on-error: true           # any API trouble → fall back to building
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.tree.outputs.tree }}
+          NEEDED: build-android           # space-separated artifact prefixes the release needs
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          first="${NEEDED%% *}"
+          # Same-repo runs only: a fork PR's run lives in this repo but runs the
+          # fork's workflow file, so it could upload any artifact name.
+          runs=$(gh api "$repo/actions/artifacts?name=$first-$TREE&per_page=100" --jq \
+            '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id] | unique | reverse | .[]')
+          for id in $runs; do
+            ok=$(gh api "$repo/actions/runs/$id" --jq \
+              '.event == "pull_request" and .conclusion == "success" and (.path | startswith(".github/workflows/pr-check.yml")) and .head_repository.full_name == .repository.full_name')
+            [ "$ok" = true ] || continue
+            have=$(gh api "$repo/actions/runs/$id/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false) | .name]')
+            complete=true
+            for n in $NEEDED; do
+              jq -e --arg n "$n-$TREE" 'any(.[]; . == $n)' <<<"$have" >/dev/null || complete=false
+            done
+            if [ "$complete" = true ]; then
+              echo "::notice::Reusing build from run $id ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id), tree $TREE"
+              echo "run-id=$id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::notice::No reusable PR build for tree $TREE; building"
+
+  build:
+    needs: find-build
+    if: needs.find-build.outputs.run-id == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-build.yml
+    secrets: inherit
+    with:
+      save-cache: true
+
+  release:
+    needs: [find-build, build]
+    if: >-
+      ${{ !cancelled() && needs.find-build.result == 'success' &&
+          (needs.build.result == 'success' ||
+           (needs.build.result == 'skipped' && needs.find-build.outputs.run-id != '')) }}
+    # Pinned image, 2026-12-11; check GitHub's runner-images list when it is retired.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION=$(grep -m1 'versionName = ' app/build.gradle.kts | sed -E 's/.*versionName = "([^"]+)".*/\1/')
+          test -n "$VERSION"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the version isn't released yet
+        id: gate
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "::notice::already released; bump the version to publish a new one"
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the PR build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: build-android-${{ needs.find-build.outputs.tree }}
+          path: dist
+          run-id: ${{ needs.find-build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download this run's build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: build-android-${{ needs.find-build.outputs.tree }}
+          path: dist
+
+      # The updater picks the asset whose name contains "-<abi>" for the device's
+      # first supported ABI and falls back to the one with no ABI marker
+      # (ReleaseServiceImpl.getDownloadLink), so: KomaKit-v<ver>.apk (universal)
+      # and KomaKit-v<ver>-<abi>.apk.
+      - name: Unpack and name the release APKs
+        if: steps.gate.outputs.released == 'false'
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          mkdir -p unsigned release
+          tar -xzf dist/komakit-apks.tar.gz -C unsigned
+          cp "unsigned/app-universal-release-unsigned.apk" "release/KomaKit-${tag}.apk"
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            cp "unsigned/app-${abi}-release-unsigned.apk" "release/KomaKit-${tag}-${abi}.apk"
+          done
+          ls -l release
+
+      # Android's own signature check covers updates (same key = installable over
+      # the old build), so there is no extra Ed25519 .sig. An unsigned APK can't
+      # be installed, so a missing key fails the job: no unsigned draft.
+      - name: Sign the APKs
+        if: steps.gate.outputs.released == 'false'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in SIGNING_KEY ALIAS KEY_STORE_PASSWORD KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set; refusing to draft an unsigned release"; exit 1; }
+          done
+          apksigner=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)/apksigner
+          echo "Using $apksigner"
+          keystore="$RUNNER_TEMP/release.jks"
+          ( umask 077; printf '%s' "$SIGNING_KEY" | base64 -d > "$keystore" )
+          for apk in release/*.apk; do
+            "$apksigner" sign --ks "$keystore" --ks-key-alias "$ALIAS" \
+              --ks-pass env:KEY_STORE_PASSWORD --key-pass env:KEY_PASSWORD "$apk"
+            "$apksigner" verify --verbose "$apk"
+          done
+          rm -f "$keystore"
+          rm -f release/*.idsig
+
+      - name: Extract changelog section
+        if: steps.gate.outputs.released == 'false'
+        run: |
+          scripts/release-notes.sh "${{ steps.version.outputs.version }}" > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            prev_tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            if [ -n "$prev_tag" ]; then
+              git log --format="- %s" "${prev_tag}..HEAD" > release-notes.md
+            else
+              git log --format="- %s" -n 20 HEAD > release-notes.md
+            fi
+          fi
+          {
+            echo ""
+            echo "---"
+            echo "[Full changelog](${{ github.server_url }}/${{ github.repository }}/blob/main/CHANGELOG.md)"
+          } >> release-notes.md
+
+      - name: Draft release
+        if: steps.gate.outputs.released == 'false'
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
+          files: release/*.apk
+
+  # PRs only restore main's cache. When main reused a PR build it compiled
+  # nothing, so refresh it here, but only if the Gradle key is missing
+  # (Gradle files or the version catalog changed). Not needed by release.
+  warm-cache:
+    needs: find-build
+    if: needs.find-build.outputs.run-id != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-build.yml
+    secrets: inherit
+    with:
+      save-cache: true
+      upload: false
+      skip-if-cached: true

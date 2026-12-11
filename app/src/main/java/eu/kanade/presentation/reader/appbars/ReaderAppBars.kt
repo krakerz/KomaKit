@@ -32,10 +32,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.reader.components.ChapterNavigator
+import eu.kanade.tachiyomi.ui.reader.plugin.PluginOverlayBarState
+import eu.kanade.tachiyomi.ui.reader.plugin.ReaderPluginActionUi
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.R2LPagerViewer
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import tachiyomi.presentation.core.components.material.padding
 
@@ -102,6 +105,10 @@ fun ReaderAppBars(
     onClickChapterList: () -> Unit,
     onClickPageLayout: () -> Unit,
     onClickShiftPage: () -> Unit,
+    pluginOverlay: PluginOverlayBarState,
+    onTogglePluginOverlay: () -> Unit,
+    pluginActions: ImmutableList<ReaderPluginActionUi>,
+    onPluginAction: (ReaderPluginActionUi) -> Unit,
     // SY <--
 ) {
     val isRtl = viewer is R2LPagerViewer
@@ -291,6 +298,10 @@ fun ReaderAppBars(
                     onClickShare = onShare,
                     onClickPageLayout = onClickPageLayout,
                     onClickShiftPage = onClickShiftPage,
+                    pluginOverlay = pluginOverlay,
+                    onTogglePluginOverlay = onTogglePluginOverlay,
+                    pluginActions = pluginActions,
+                    onPluginAction = onPluginAction,
                     // SY <--
                 )
             }

@@ -76,6 +76,11 @@ class PagerPageHolder(
      */
     private var extraLoadJob: Job? = null
 
+    /**
+     * Job collecting the plugin overlay state of [page].
+     */
+    private var overlayJob: Job? = null
+
     init {
         loadJob = scope.launch { loadPageAndProcessStatus(1) }
         // SY -->
@@ -88,6 +93,9 @@ class PagerPageHolder(
      */
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        overlayJob?.cancel()
+        overlayJob = null
+        setPluginOverlay(null)
         loadJob?.cancel()
         loadJob = null
         extraLoadJob?.cancel()
@@ -431,6 +439,25 @@ class PagerPageHolder(
     override fun onImageLoaded() {
         super.onImageLoaded()
         progressIndicator?.hide()
+        bindPluginOverlay()
+    }
+
+    /**
+     * Shows plugin overlays, only where the displayed bitmap is the raw page (no double pages,
+     * split, rotate, crop borders or animated image).
+     */
+    private fun bindPluginOverlay() {
+        overlayJob?.cancel()
+        overlayJob = null
+        if (page is InsertPage || extraPage != null || isAnimatedPage ||
+            viewer.config.imageCropBorders || viewer.config.dualPageSplit || viewer.config.dualPageRotateToFit
+        ) {
+            setPluginOverlay(null)
+            return
+        }
+        overlayJob = scope.launch {
+            viewer.activity.viewModel.pluginOverlayFor(page).collect(::setPluginOverlay)
+        }
     }
 
     /**

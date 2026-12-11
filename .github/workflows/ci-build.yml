@@ -1,0 +1,152 @@
+name: CI build
+# Called by pr-check.yml (every PR push) and build.yml (fallback build and cache
+# warm-up on main): one definition, so a PR builds exactly what a release ships.
+# Callers pass `secrets: inherit` so the optional app-key and Google Drive
+# secrets reach the release build; none of them is required to build.
+on:
+  workflow_call:
+    inputs:
+      save-cache:
+        description: Save the Gradle caches (main only; PRs never save)
+        type: boolean
+        default: false
+      upload:
+        description: Upload the unsigned release APKs as build-android-<tree>
+        type: boolean
+        default: true
+      skip-if-cached:
+        description: Probe the Gradle cache key first and skip everything on a hit (cache warm-up)
+        type: boolean
+        default: false
+
+jobs:
+  probe:
+    name: Probe cache
+    if: inputs.skip-if-cached
+    # Pinned image, 2026-12-11; check GitHub's runner-images list when it is retired.
+    runs-on: ubuntu-24.04
+    outputs:
+      cache-hit: ${{ steps.gradle.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      # Same key as the android job below.
+      - id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          lookup-only: true
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+
+  android:
+    name: Android
+    needs: probe
+    # runs when probe is skipped (normal builds) or missed
+    if: ${{ !cancelled() && needs.probe.outputs.cache-hit != 'true' }}
+    # Pinned image, 2026-12-11; check GitHub's runner-images list when it is retired.
+    runs-on: ubuntu-24.04
+    env:
+      # Optional: Google Drive sync config, never on fork PRs.
+      HAS_GOOGLE_CLIENT: ${{ secrets.GOOGLE_CLIENT_SECRETS_JSON != '' && github.event.pull_request.head.repo.fork != true }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      # setup-java's and setup-gradle's built-in caches always save, so PRs could
+      # not stay restore-only: the cache is handled explicitly (restore here,
+      # save at the end on main).
+      - name: Restore Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Write client_secrets.json
+        if: env.HAS_GOOGLE_CLIENT == 'true'
+        env:
+          GOOGLE_CLIENT_SECRETS_JSON: ${{ secrets.GOOGLE_CLIENT_SECRETS_JSON }}
+        run: printf '%s' "$GOOGLE_CLIENT_SECRETS_JSON" > app/src/main/assets/client_secrets.json
+
+      - name: Check code format
+        run: ./gradlew spotlessCheck
+
+      # R8 runs before the tests: on a private repo's ~7 GB runner, R8 after the test
+      # run's daemons and workers gets the runner killed (PR #2, 2026-12-11).
+      # Unsigned: the release build has no signing config. Signing needs the
+      # keystore secrets, which only build.yml's release job on main uses.
+      # Each komakit.* app key is passed only when its secret is set.
+      - name: Build release APKs
+        env:
+          KOMAKIT_ANILIST_CLIENT_ID: ${{ secrets.KOMAKIT_ANILIST_CLIENT_ID }}
+          KOMAKIT_MAL_CLIENT_ID: ${{ secrets.KOMAKIT_MAL_CLIENT_ID }}
+          KOMAKIT_BANGUMI_CLIENT_ID: ${{ secrets.KOMAKIT_BANGUMI_CLIENT_ID }}
+          KOMAKIT_BANGUMI_CLIENT_SECRET: ${{ secrets.KOMAKIT_BANGUMI_CLIENT_SECRET }}
+          KOMAKIT_SHIKIMORI_CLIENT_ID: ${{ secrets.KOMAKIT_SHIKIMORI_CLIENT_ID }}
+          KOMAKIT_SHIKIMORI_CLIENT_SECRET: ${{ secrets.KOMAKIT_SHIKIMORI_CLIENT_SECRET }}
+          KOMAKIT_DISCORD_APP_ID: ${{ secrets.KOMAKIT_DISCORD_APP_ID }}
+        run: |
+          args=()
+          add() { [ -n "$2" ] && args+=("-P$1=$2"); return 0; }
+          add komakit.anilist.clientId "$KOMAKIT_ANILIST_CLIENT_ID"
+          add komakit.mal.clientId "$KOMAKIT_MAL_CLIENT_ID"
+          add komakit.bangumi.clientId "$KOMAKIT_BANGUMI_CLIENT_ID"
+          add komakit.bangumi.clientSecret "$KOMAKIT_BANGUMI_CLIENT_SECRET"
+          add komakit.shikimori.clientId "$KOMAKIT_SHIKIMORI_CLIENT_ID"
+          add komakit.shikimori.clientSecret "$KOMAKIT_SHIKIMORI_CLIENT_SECRET"
+          add komakit.discord.appId "$KOMAKIT_DISCORD_APP_ID"
+          ./gradlew assembleRelease -Penable-updater "${args[@]}"
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Verify SQLDelight migrations
+        run: ./gradlew verifySqlDelightMigration
+
+      # Dependabot runs get no repository secrets, so their APKs would lack the
+      # app keys: never upload those for the release to reuse.
+      - name: Stage release APKs
+        id: stage
+        if: inputs.upload && github.actor != 'dependabot[bot]'
+        run: |
+          # The shell expands the glob: tar --wildcards doesn't match on create.
+          (cd app/build/outputs/apk/release && tar -czf "$GITHUB_WORKSPACE/komakit-apks.tar.gz" ./*.apk)
+          tar -tzf komakit-apks.tar.gz
+          {
+            echo "file=komakit-apks.tar.gz"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the APKs
+        if: steps.stage.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-android-${{ steps.stage.outputs.tree }}
+          path: ${{ steps.stage.outputs.file }}
+          retention-days: 7
+          if-no-files-found: error
+
+      # Saved only on an exact-key miss, so they never collide with existing keys.
+      - name: Save Gradle
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}

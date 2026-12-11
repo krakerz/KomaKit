@@ -41,6 +41,7 @@ import net.zetetic.database.sqlcipher.driver.SQLCipherDriver
 import nl.adaptivity.xmlutil.XmlDeclMode
 import nl.adaptivity.xmlutil.core.XmlVersion
 import nl.adaptivity.xmlutil.serialization.XML
+import rie_zel.komakit.plugin.demo.DemoOverlayPlugin
 import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.core.common.storage.AndroidStorageFolderProvider
 import tachiyomi.core.common.storage.UniFileTempFileManager
@@ -221,6 +222,7 @@ class AppModule(val app: Application) : InjektModule {
             get<GetCustomMangaInfo>()
             // SY <--
 
+            if (isDebugBuildType) get<PluginHost>().registerBundled(DemoOverlayPlugin.bundled())
             get<PluginHost>().start()
         }
 

@@ -69,6 +69,7 @@ import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.reader.ChapterListDialog
 import eu.kanade.presentation.reader.DisplayRefreshHost
 import eu.kanade.presentation.reader.OrientationSelectDialog
+import eu.kanade.presentation.reader.PluginBoxDialog
 import eu.kanade.presentation.reader.ReaderContentOverlay
 import eu.kanade.presentation.reader.ReaderPageActionsDialog
 import eu.kanade.presentation.reader.ReaderPageIndicator
@@ -448,6 +449,17 @@ class ReaderActivity : BaseActivity() {
                     )
                 }
 
+                is ReaderViewModel.Dialog.PluginBox -> {
+                    val boxDialog = state.dialog as? ReaderViewModel.Dialog.PluginBox
+                    if (boxDialog != null) {
+                        PluginBoxDialog(
+                            state = boxDialog.state,
+                            onDismissRequest = onDismissRequest,
+                            onRetranslate = viewModel::retranslatePluginBox,
+                        )
+                    }
+                }
+
                 is ReaderViewModel.Dialog.ChapterList -> {
                     var chapters by remember {
                         mutableStateOf(viewModel.getChapters().toImmutableList())
@@ -756,6 +768,10 @@ class ReaderActivity : BaseActivity() {
                 }
             },
             onClickShiftPage = ::shiftDoublePages,
+            pluginOverlay = state.pluginOverlay,
+            onTogglePluginOverlay = viewModel::togglePluginOverlay,
+            pluginActions = state.pluginActions,
+            onPluginAction = { viewModel.onPluginAction(it.pluginId, it.action.id) },
             // SY <--
         )
     }

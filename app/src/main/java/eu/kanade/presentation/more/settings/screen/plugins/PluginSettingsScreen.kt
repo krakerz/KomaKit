@@ -1,0 +1,164 @@
+package eu.kanade.presentation.more.settings.screen.plugins
+
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.tooling.preview.PreviewLightDark
+import cafe.adriel.voyager.core.model.rememberScreenModel
+import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import rie_zel.komakit.plugin.api.model.SettingItem
+import rie_zel.komakit.plugin.api.model.SettingOption
+import rie_zel.komakit.plugin.api.model.SettingValue
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.presentation.core.components.material.Scaffold
+import tachiyomi.presentation.core.components.material.padding
+import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.screens.EmptyScreen
+import tachiyomi.presentation.core.screens.LoadingScreen
+
+class PluginSettingsScreen(val pluginId: String) : Screen {
+
+    @Composable
+    override fun Content() {
+        val navigator = LocalNavigator.currentOrThrow
+        val screenModel = rememberScreenModel(tag = pluginId) { PluginSettingsScreenModel(pluginId) }
+        val state by screenModel.state.collectAsState()
+
+        PluginSettingsContent(
+            state = state,
+            onBack = navigator::pop,
+            onUpdate = screenModel::update,
+        )
+    }
+}
+
+@Composable
+internal fun PluginSettingsContent(
+    state: PluginSettingsState,
+    onBack: () -> Unit,
+    onUpdate: (String, SettingValue) -> Unit,
+) {
+    val title = when (state) {
+        is PluginSettingsState.Loaded -> state.name
+        else -> stringResource(KMR.strings.plugin_settings)
+    }
+
+    Scaffold(
+        topBar = { scrollBehavior ->
+            AppBar(
+                title = title,
+                navigateUp = onBack,
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { contentPadding ->
+        when (state) {
+            PluginSettingsState.Loading -> {
+                LoadingScreen(modifier = Modifier.padding(contentPadding))
+            }
+
+            PluginSettingsState.Unavailable -> {
+                EmptyScreen(
+                    stringRes = KMR.strings.plugin_settings_unavailable,
+                    modifier = Modifier.padding(contentPadding),
+                )
+            }
+
+            is PluginSettingsState.Loaded -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = contentPadding.calculateTopPadding(),
+                        bottom = contentPadding.calculateBottomPadding() + androidx.compose.material3.MaterialTheme.padding.medium,
+                    ),
+                ) {
+                    items(
+                        items = state.items,
+                        key = { item -> "${item::class.simpleName}:${item.key}:${item.title}" },
+                    ) { item ->
+                        PluginSettingItem(
+                            item = item,
+                            value = state.values[item.key],
+                            onUpdate = onUpdate,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@PreviewLightDark
+@Composable
+private fun PluginSettingsSchemaPreview() {
+    TachiyomiPreviewTheme {
+        PluginSettingsContent(
+            state = PluginSettingsState.Loaded(
+                name = "Demo overlay (debug)",
+                items = persistentListOf(
+                    SettingItem.Header(title = "Overlay"),
+                    SettingItem.Toggle(
+                        key = "second_box",
+                        title = "Second box",
+                        summary = "Draw a vertical-text patch box",
+                        default = true,
+                    ),
+                    SettingItem.Text(
+                        key = "label",
+                        title = "Label",
+                        summary = "Custom prefix",
+                        default = "Demo",
+                    ),
+                    SettingItem.Text(
+                        key = "api_key",
+                        title = "API key",
+                        summary = "Secret token",
+                        default = "secret-1234",
+                        secret = true,
+                    ),
+                    SettingItem.Choice(
+                        key = "patch_color",
+                        title = "Patch color",
+                        summary = "Background for the second box",
+                        options = listOf(
+                            SettingOption("white", "White"),
+                            SettingOption("yellow", "Yellow"),
+                            SettingOption("blue", "Blue"),
+                        ),
+                        default = "white",
+                    ),
+                    SettingItem.Slider(
+                        key = "font_scale",
+                        title = "Font scale",
+                        summary = "Multiplier for fitted text size",
+                        min = 0.5f,
+                        max = 2.0f,
+                        step = 0.1f,
+                        default = 1.0f,
+                    ),
+                ),
+                values = persistentMapOf(
+                    "second_box" to SettingValue.Bool(true),
+                    "label" to SettingValue.Str("Demo"),
+                    "api_key" to SettingValue.Str("secret-1234"),
+                    "patch_color" to SettingValue.Str("yellow"),
+                    "font_scale" to SettingValue.Num(1.2),
+                ),
+            ),
+            onBack = {},
+            onUpdate = { _, _ -> },
+        )
+    }
+}

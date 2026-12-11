@@ -42,6 +42,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.more.settings.screen.about.AboutScreen
+import eu.kanade.presentation.more.settings.screen.plugins.SettingsPluginsScreen
 import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
 import eu.kanade.presentation.util.LocalBackPress
 import eu.kanade.presentation.util.Screen
@@ -49,6 +50,7 @@ import exh.assets.EhAssets
 import exh.assets.ehassets.EhLogo
 import exh.assets.ehassets.MangadexLogo
 import kotlinx.collections.immutable.persistentListOf
+import rie_zel.komakit.ui.icons.lucide.LucideIcons
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.sy.SYMR
@@ -221,6 +223,12 @@ object SettingsMainScreen : Screen() {
             screen = SettingsConnectionScreen,
         ),
         // <-- AM (CONNECTIONS)
+        Item(
+            titleRes = KMR.strings.pref_category_plugins,
+            subtitleRes = KMR.strings.pref_plugins_summary,
+            icon = LucideIcons.Puzzle,
+            screen = SettingsPluginsScreen,
+        ),
         Item(
             titleRes = MR.strings.browse,
             subtitleRes = MR.strings.pref_browse_summary,

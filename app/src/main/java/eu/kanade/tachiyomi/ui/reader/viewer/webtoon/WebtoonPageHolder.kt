@@ -79,6 +79,8 @@ class WebtoonPageHolder(
 
     private val scope = MainScope()
 
+    private var overlayJob: Job? = null
+
     /**
      * Job for loading the page.
      */
@@ -120,6 +122,9 @@ class WebtoonPageHolder(
     override fun recycle() {
         loadJob?.cancel()
         loadJob = null
+        overlayJob?.cancel()
+        overlayJob = null
+        frame.setPluginOverlay(null)
 
         removeErrorLayout()
         frame.recycle()
@@ -261,6 +266,28 @@ class WebtoonPageHolder(
     private fun onImageDecoded() {
         progressContainer.isVisible = false
         removeErrorLayout()
+        bindPluginOverlay()
+    }
+
+    /**
+     * Shows plugin overlays, only where the displayed bitmap is the raw page (no crop borders,
+     * dual page split/rotate or animated image).
+     */
+    private fun bindPluginOverlay() {
+        overlayJob?.cancel()
+        overlayJob = null
+        val page = page
+        val cropBorders = (viewer.config.imageCropBorders && viewer.isContinuous) ||
+            (viewer.config.continuousCropBorders && !viewer.isContinuous)
+        if (page == null || frame.isAnimatedPage || cropBorders ||
+            viewer.config.dualPageSplit || viewer.config.dualPageRotateToFit
+        ) {
+            frame.setPluginOverlay(null)
+            return
+        }
+        overlayJob = scope.launch {
+            viewer.activity.viewModel.pluginOverlayFor(page).collect(frame::setPluginOverlay)
+        }
     }
 
     /**
