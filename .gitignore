@@ -1,0 +1,35 @@
+# Gradle / Android
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.cxx/
+.externalNativeBuild/
+
+# IntelliJ / Android Studio
+*.iml
+.idea/
+misc.xml
+deploymentTargetSelector.xml
+
+# Rust / uniffi (optional native modules)
+target/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# From Komikku upstream
+.kotlin
+.history
+/app/client_secrets.json
+/app/google-services.json
+*.jks
+app/standard/preview/*
