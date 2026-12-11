@@ -86,12 +86,8 @@ jobs:
       - name: Check code format
         run: ./gradlew spotlessCheck
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
-
-      - name: Verify SQLDelight migrations
-        run: ./gradlew verifySqlDelightMigration
-
+      # R8 runs before the tests: on a private repo's ~7 GB runner, R8 after the test
+      # run's daemons and workers gets the runner killed (PR #2, 2026-12-11).
       # Unsigned: the release build has no signing config. Signing needs the
       # keystore secrets, which only build.yml's release job on main uses.
       # Each komakit.* app key is passed only when its secret is set.
@@ -115,6 +111,12 @@ jobs:
           add komakit.shikimori.clientSecret "$KOMAKIT_SHIKIMORI_CLIENT_SECRET"
           add komakit.discord.appId "$KOMAKIT_DISCORD_APP_ID"
           ./gradlew assembleRelease -Penable-updater "${args[@]}"
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Verify SQLDelight migrations
+        run: ./gradlew verifySqlDelightMigration
 
       # Dependabot runs get no repository secrets, so their APKs would lack the
       # app keys: never upload those for the release to reuse.
