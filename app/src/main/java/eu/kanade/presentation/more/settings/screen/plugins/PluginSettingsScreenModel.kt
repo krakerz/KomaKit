@@ -1,7 +1,9 @@
 package eu.kanade.presentation.more.settings.screen.plugins
 
+import android.app.Application
 import cafe.adriel.voyager.core.model.StateScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,8 +18,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import rie_zel.komakit.plugin.api.model.SettingItem
 import rie_zel.komakit.plugin.api.model.SettingValue
+import rie_zel.komakit.plugin.host.ClearCacheResult
 import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.lang.withUIContext
+import tachiyomi.i18n.kmk.KMR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -25,6 +30,7 @@ import uy.kohesive.injekt.api.get
 class PluginSettingsScreenModel(
     private val pluginId: String,
     private val host: PluginHost = Injekt.get(),
+    private val context: Application = Injekt.get(),
 ) : StateScreenModel<PluginSettingsState>(PluginSettingsState.Loading) {
 
     private var items: List<SettingItem> = emptyList()
@@ -63,6 +69,17 @@ class PluginSettingsScreenModel(
             value
         }
         screenModelScope.launchIO { host.updateSetting(pluginId, key, stored) }
+    }
+
+    fun clearCache() {
+        screenModelScope.launchIO {
+            val message = when (host.clearPluginCache(pluginId)) {
+                ClearCacheResult.Cleared -> KMR.strings.plugin_cache_cleared
+                ClearCacheResult.NotSupported -> KMR.strings.plugin_cache_not_supported
+                ClearCacheResult.Unavailable, ClearCacheResult.Failed -> KMR.strings.plugin_cache_clear_failed
+            }
+            withUIContext { context.toast(message) }
+        }
     }
 
     private fun valuesOf(items: List<SettingItem>): Flow<Map<String, SettingValue>> {

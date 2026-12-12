@@ -14,10 +14,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,11 +57,14 @@ import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import rie_zel.komakit.plugin.api.Capability
 import rie_zel.komakit.plugin.host.PluginStatus
 import rie_zel.komakit.plugin.host.TrustState
 import rie_zel.komakit.ui.icons.lucide.LucideIcons
+import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
@@ -97,6 +105,9 @@ object SettingsPluginsScreen : SearchableSettings {
             onOpenSettings = { id -> navigator.push(PluginSettingsScreen(id)) },
             onAskRevoke = screenModel::askRevoke,
             onInstallUpdate = screenModel::installUpdate,
+            onClearCache = screenModel::clearCache,
+            onClearAllCaches = screenModel::requestClearCaches,
+            onUninstall = screenModel::uninstall,
         )
 
         when (val dialog = state.dialog) {
@@ -115,6 +126,13 @@ object SettingsPluginsScreen : SearchableSettings {
                     onDismissRequest = screenModel::dismissDialog,
                 )
             }
+            is PluginsDialog.ClearCaches -> {
+                ClearPluginCachesDialog(
+                    plugins = dialog.plugins,
+                    onConfirm = screenModel::clearSelectedCaches,
+                    onDismiss = screenModel::dismissDialog,
+                )
+            }
         }
     }
 }
@@ -128,7 +146,11 @@ internal fun SettingsPluginsContent(
     onOpenSettings: (String) -> Unit,
     onAskRevoke: (PluginRowUi) -> Unit,
     onInstallUpdate: (String) -> Unit = {},
+    onClearCache: (String) -> Unit = {},
+    onClearAllCaches: () -> Unit = {},
+    onUninstall: (String) -> Unit = {},
 ) {
+    val hasActivePlugin = state.plugins.any { it.isActive }
     Scaffold(
         topBar = { scrollBehavior ->
             AppBar(
@@ -136,13 +158,24 @@ internal fun SettingsPluginsContent(
                 navigateUp = onBack,
                 actions = {
                     AppBarActions(
-                        persistentListOf(
-                            AppBar.Action(
-                                title = stringResource(KMR.strings.plugins_refresh),
-                                icon = Icons.Outlined.Refresh,
-                                onClick = onRefresh,
-                            ),
-                        ),
+                        buildList {
+                            add(
+                                AppBar.Action(
+                                    title = stringResource(KMR.strings.plugins_refresh),
+                                    icon = Icons.Outlined.Refresh,
+                                    onClick = onRefresh,
+                                ),
+                            )
+                            if (hasActivePlugin) {
+                                add(
+                                    AppBar.Action(
+                                        title = stringResource(KMR.strings.plugin_clear_all_caches),
+                                        icon = Icons.Outlined.DeleteSweep,
+                                        onClick = onClearAllCaches,
+                                    ),
+                                )
+                            }
+                        }.toImmutableList(),
                     )
                 },
                 scrollBehavior = scrollBehavior,
@@ -184,6 +217,8 @@ internal fun SettingsPluginsContent(
                             onClick = { if (row.hasSettings) onOpenSettings(row.id) },
                             onAskRevoke = { onAskRevoke(row) },
                             onInstallUpdate = { onInstallUpdate(row.id) },
+                            onClearCache = { onClearCache(row.id) },
+                            onUninstall = { row.packageName?.let(onUninstall) },
                         )
                         HorizontalDivider()
                     }
@@ -200,9 +235,14 @@ private fun PluginListItem(
     onClick: () -> Unit,
     onAskRevoke: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onClearCache: () -> Unit,
+    onUninstall: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val canClearCache = row.isActive
     val canRevoke = row.origin == PluginOriginUi.EXTERNAL && row.trust == TrustState.TRUSTED
+    val canUninstall = row.origin == PluginOriginUi.EXTERNAL && row.packageName != null
+    val hasMenu = canClearCache || canRevoke || canUninstall
     val switchEnabled = row.enabled || row.status is PluginStatus.Ready
 
     Row(
@@ -299,7 +339,7 @@ private fun PluginListItem(
             )
         }
 
-        if (canRevoke) {
+        if (hasMenu) {
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(
@@ -311,13 +351,33 @@ private fun PluginListItem(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(KMR.strings.action_revoke_trust)) },
-                        onClick = {
-                            menuExpanded = false
-                            onAskRevoke()
-                        },
-                    )
+                    if (canClearCache) {
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(KMR.strings.plugin_clear_cache)) },
+                            onClick = {
+                                menuExpanded = false
+                                onClearCache()
+                            },
+                        )
+                    }
+                    if (canRevoke) {
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(KMR.strings.action_revoke_trust)) },
+                            onClick = {
+                                menuExpanded = false
+                                onAskRevoke()
+                            },
+                        )
+                    }
+                    if (canUninstall) {
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(KMR.strings.plugin_uninstall)) },
+                            onClick = {
+                                menuExpanded = false
+                                onUninstall()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -629,6 +689,88 @@ private fun SettingsPluginsUpdateNarrowPreview() {
             onToggle = { _, _ -> },
             onOpenSettings = {},
             onAskRevoke = {},
+        )
+    }
+}
+
+@Composable
+fun ClearPluginCachesDialog(
+    plugins: ImmutableList<PluginRowUi>,
+    onConfirm: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selected by remember(plugins) { mutableStateOf(plugins.map { it.id }.toSet()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = stringResource(KMR.strings.plugin_clear_caches_title))
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                plugins.forEach { plugin ->
+                    val checked = plugin.id in selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selected = if (checked) selected - plugin.id else selected + plugin.id
+                            }
+                            .padding(vertical = MaterialTheme.padding.extraSmall),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = null,
+                        )
+                        Spacer(modifier = Modifier.width(MaterialTheme.padding.small))
+                        Text(
+                            text = plugin.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(selected) },
+                enabled = selected.isNotEmpty(),
+            ) {
+                Text(text = stringResource(KMR.strings.action_clear))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
+}
+
+@PreviewLightDark
+@Composable
+private fun ClearPluginCachesDialogPreview() {
+    TachiyomiPreviewTheme {
+        ClearPluginCachesDialog(
+            plugins = persistentListOf(
+                previewPluginUpdateRow(PluginUpdateUi.Available("1.3.0")).copy(
+                    id = "demo",
+                    name = "Demo overlay",
+                ),
+                previewPluginUpdateRow(PluginUpdateUi.Checking).copy(
+                    id = "ext.fukidashi",
+                    name = "Fukidashi Translator",
+                ),
+            ),
+            onConfirm = {},
+            onDismiss = {},
         )
     }
 }

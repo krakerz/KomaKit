@@ -1,8 +1,11 @@
 package eu.kanade.presentation.more.settings.screen.plugins
 
 import android.app.Application
+import android.content.Intent
+import androidx.core.net.toUri
 import cafe.adriel.voyager.core.model.StateScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,6 +15,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import logcat.LogPriority
+import rie_zel.komakit.plugin.host.ClearCacheResult
 import rie_zel.komakit.plugin.host.PluginHost
 import rie_zel.komakit.plugin.host.PluginOrigin
 import rie_zel.komakit.plugin.update.PluginUpdate
@@ -22,6 +26,7 @@ import rie_zel.komakit.plugin.update.PluginUpdateResult
 import rie_zel.komakit.plugin.update.knownRelease
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.kmk.KMR
 import uy.kohesive.injekt.Injekt
@@ -147,5 +152,51 @@ class PluginsScreenModel(
 
     fun refresh() {
         screenModelScope.launchIO { host.rescan() }
+    }
+
+    fun clearCache(id: String) {
+        screenModelScope.launchIO {
+            val message = when (host.clearPluginCache(id)) {
+                ClearCacheResult.Cleared -> KMR.strings.plugin_cache_cleared
+                ClearCacheResult.NotSupported -> KMR.strings.plugin_cache_not_supported
+                ClearCacheResult.Unavailable, ClearCacheResult.Failed -> KMR.strings.plugin_cache_clear_failed
+            }
+            withUIContext { context.toast(message) }
+        }
+    }
+
+    fun requestClearCaches() {
+        val active = state.value.plugins.filter { it.isActive }
+        when {
+            active.isEmpty() -> Unit
+            active.size == 1 -> clearCache(active.single().id)
+            else -> mutableState.update {
+                it.copy(dialog = PluginsDialog.ClearCaches(plugins = active.toImmutableList()))
+            }
+        }
+    }
+
+    fun clearSelectedCaches(ids: Set<String>) {
+        dismissDialog()
+        if (ids.isEmpty()) return
+        if (ids.size == 1) {
+            clearCache(ids.single())
+            return
+        }
+        screenModelScope.launchIO {
+            val cleared = ids.count { host.clearPluginCache(it) == ClearCacheResult.Cleared }
+            val message = when (cleared) {
+                0 -> context.stringResource(KMR.strings.plugin_caches_none_cleared)
+                1 -> context.stringResource(KMR.strings.plugin_cache_cleared)
+                else -> context.stringResource(KMR.strings.plugin_caches_cleared, cleared)
+            }
+            withUIContext { context.toast(message) }
+        }
+    }
+
+    fun uninstall(packageName: String) {
+        val intent = Intent(Intent.ACTION_DELETE, "package:$packageName".toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 }

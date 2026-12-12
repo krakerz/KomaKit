@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import logcat.LogPriority
@@ -456,7 +457,11 @@ class PagerPageHolder(
             return
         }
         overlayJob = scope.launch {
-            viewer.activity.viewModel.pluginOverlayFor(page).collect(::setPluginOverlay)
+            combine(
+                viewer.activity.viewModel.pluginOverlayFor(page),
+                viewer.activity.viewModel.readerPreferences.showPluginOverlayBorders.changes(),
+            ) { state, showBorders -> state to showBorders }
+                .collect { (state, showBorders) -> setPluginOverlay(state, showBorders) }
         }
     }
 

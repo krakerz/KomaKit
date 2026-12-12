@@ -202,7 +202,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         get() = pageView?.let { it !is SubsamplingScaleImageView } == true
 
     /** Shows [state] over the page image; null or Hidden removes the overlay (the view is kept for reuse). */
-    fun setPluginOverlay(state: PageOverlayState?) {
+    fun setPluginOverlay(state: PageOverlayState?, showBorders: Boolean = true) {
         if (state == null || state is PageOverlayState.Hidden) {
             overlayView?.let {
                 it.setState(PageOverlayState.Hidden)
@@ -216,6 +216,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             addView(it, MATCH_PARENT, MATCH_PARENT)
         }
         overlay.isVisible = true
+        overlay.showBorders = showBorders
         overlay.setState(state)
     }
 

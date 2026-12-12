@@ -158,6 +158,10 @@ object SettingsReaderScreen : SearchableSettings {
                     preference = readerPreferences.showPageNumber,
                     title = stringResource(MR.strings.pref_show_page_number),
                 ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.showPluginOverlayBorders,
+                    title = stringResource(KMR.strings.pref_show_plugin_overlay_borders),
+                ),
             ),
         )
     }

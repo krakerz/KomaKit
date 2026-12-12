@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.2.0] — 2026-12-12
+
+### Added
+- Reader option to show or hide plugin overlay borders
+- Clear cache action for plugins (per plugin in Settings → Plugins and Plugin settings, plus Clear all caches)
+- Uninstall action for external plugins in Settings → Plugins
+
 ## [0.1.0] — 2026-12-11
 
 ### Added

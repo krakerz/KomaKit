@@ -277,10 +277,21 @@
     <string name="plugin_update_bad_signature">The downloaded file is not signed with the installed plugin\'s key</string>
     <string name="plugin_update_rejected">The downloaded file is not a newer version of this plugin</string>
     <string name="plugin_overlay_toggle">Plugin overlay</string>
+    <string name="pref_show_plugin_overlay_borders">Show plugin overlay borders</string>
     <string name="plugin_box_original">Original</string>
     <string name="plugin_box_translation">Translation</string>
     <string name="action_retranslate">Re-translate</string>
     <string name="action_copy_text">Copy text</string>
     <string name="plugin_box_failed">Plugin failed: %1$s</string>
     <string name="plugins_refresh">Check for plugins</string>
+    <string name="plugin_clear_cache">Clear cache</string>
+    <string name="plugin_clear_all_caches">Clear all caches</string>
+    <string name="plugin_clear_caches_title">Clear plugin cache</string>
+    <string name="action_clear">Clear</string>
+    <string name="plugin_cache_cleared">Plugin cache cleared</string>
+    <string name="plugin_caches_cleared">Cleared cache for %1$d plugins</string>
+    <string name="plugin_caches_none_cleared">No plugin caches cleared</string>
+    <string name="plugin_cache_not_supported">This plugin doesn\'t support clearing cache</string>
+    <string name="plugin_cache_clear_failed">Failed to clear plugin cache</string>
+    <string name="plugin_uninstall">Uninstall</string>
 </resources>
