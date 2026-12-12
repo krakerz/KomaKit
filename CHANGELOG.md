@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.2.1] — 2026-12-12
+
+### Fixed
+- Refresh button in Settings → Plugins now also checks for plugin updates
+
 ## [0.2.0] — 2026-12-12
 
 ### Added

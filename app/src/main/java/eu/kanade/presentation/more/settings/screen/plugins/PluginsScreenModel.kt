@@ -68,6 +68,8 @@ class PluginsScreenModel(
         screenModelScope.launchIO {
             val candidates = host.entries.first().filter { knownRelease(it) != null }
             candidates.forEach { entry ->
+                val current = updateStates.value[entry.id]
+                if (current is PluginUpdateUi.Downloading || current is PluginUpdateUi.Checking) return@forEach
                 setUpdate(entry.id, PluginUpdateUi.Checking)
                 launchIO {
                     val found = try {
@@ -78,7 +80,7 @@ class PluginsScreenModel(
                         logcat(LogPriority.WARN, e) { "Update check failed for ${entry.id}" }
                         null
                     }
-                    if (found != null) available[entry.id] = found
+                    if (found != null) available[entry.id] = found else available.remove(entry.id)
                     setUpdate(entry.id, found?.let { PluginUpdateUi.Available(it.version) })
                 }
             }
@@ -151,7 +153,10 @@ class PluginsScreenModel(
     }
 
     fun refresh() {
-        screenModelScope.launchIO { host.rescan() }
+        screenModelScope.launchIO {
+            host.rescan()
+            checkUpdates()
+        }
     }
 
     fun clearCache(id: String) {
