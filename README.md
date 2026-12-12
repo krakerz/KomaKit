@@ -7,9 +7,9 @@
 **A standalone Android manga reader based on Komikku, built around a modular plugin system.**
 
 [![Latest Release](https://img.shields.io/github/v/release/krakerz/KomaKit?style=for-the-badge&logo=github&label=Release&color=7EC8E3)](https://github.com/krakerz/KomaKit/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/krakerz/KomaKit/total?style=for-the-badge&logo=android&label=Downloads&color=4A5A6A)](https://github.com/krakerz/KomaKit/releases)
+[![Downloads](https://img.shields.io/github/downloads/krakerz/KomaKit/total?style=for-the-badge&logo=android&logoColor=white&label=Downloads&color=4A5A6A)](https://github.com/krakerz/KomaKit/releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/krakerz/KomaKit/releases/latest)
-[![License](https://img.shields.io/github/license/krakerz/KomaKit?style=for-the-badge&color=5C7CFA)](LICENSE)
+[![License](https://img.shields.io/github/license/krakerz/KomaKit?style=for-the-badge&label=License&color=5C7CFA)](LICENSE)
 
 [Installation](#installation) • [Features](#features) • [Plugins](#modular-plugin-system) • [Building](#building-from-source) • [FAQ](#faq)
 
@@ -65,10 +65,10 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 
 | File | Device ABI |
 |---|---|
-| `KomaKit-arm64-v8a-v<version>.apk` | Most modern Android phones & tablets (recommended) |
-| `KomaKit-armeabi-v7a-v<version>.apk` | Older 32-bit ARM devices |
-| `KomaKit-x86_64-v<version>.apk` | 64-bit x86 emulators / Chromebooks |
-| `KomaKit-x86-v<version>.apk` | 32-bit x86 emulators |
+| `KomaKit-v<version>-arm64-v8a.apk` | Most modern Android phones & tablets (recommended) |
+| `KomaKit-v<version>-armeabi-v7a.apk` | Older 32-bit ARM devices |
+| `KomaKit-v<version>-x86_64.apk` | 64-bit x86 emulators / Chromebooks |
+| `KomaKit-v<version>-x86.apk` | 32-bit x86 emulators |
 | `KomaKit-v<version>.apk` | Universal build (works on any ABI, larger file) |
 
 2. Install the APK on your Android device (allow installing from your browser/file manager if prompted).
