@@ -62,6 +62,9 @@ sealed interface PluginsDialog {
 
     @Immutable
     data class RevokeTrust(val row: PluginRowUi) : PluginsDialog
+
+    @Immutable
+    data class ClearCaches(val plugins: ImmutableList<PluginRowUi>) : PluginsDialog
 }
 
 sealed interface PluginSettingsState {

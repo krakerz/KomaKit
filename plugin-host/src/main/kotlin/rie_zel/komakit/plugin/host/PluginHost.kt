@@ -18,12 +18,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import rie_zel.komakit.plugin.api.Capability
+import rie_zel.komakit.plugin.api.KomaKitPlugin
 import rie_zel.komakit.plugin.api.PluginCapabilities
 import rie_zel.komakit.plugin.api.PluginException
 import rie_zel.komakit.plugin.api.capability.ReaderActionPlugin
 import rie_zel.komakit.plugin.api.capability.ReaderOverlayPlugin
 import rie_zel.komakit.plugin.api.capability.ReadingSessionHook
 import rie_zel.komakit.plugin.api.capability.TranslationProvider
+import rie_zel.komakit.plugin.api.ipc.PluginErrors
 import rie_zel.komakit.plugin.api.ipc.PluginMethods
 import rie_zel.komakit.plugin.api.ipc.PluginTransport
 import rie_zel.komakit.plugin.api.ipc.WireResult
@@ -103,6 +105,26 @@ class PluginHost(private val context: Application, preferenceStore: PreferenceSt
     }
 
     suspend fun rescan() = registry.rescan()
+
+    suspend fun clearPluginCache(id: String): ClearCacheResult {
+        val entry = registry.entry(id)?.takeIf { it.isActive } ?: return ClearCacheResult.Unavailable
+        return clearPluginCache(
+            entry = entry,
+            bundledPlugin = { registry.bundledPlugin(entry.id)?.instance },
+            transportFor = { connections.transport(it) },
+        )
+    }
+
+    suspend fun clearAllPluginCaches(): Int {
+        var cleared = 0
+        for (entry in entries.value) {
+            if (!entry.isActive) continue
+            if (clearPluginCache(entry.id) == ClearCacheResult.Cleared) {
+                cleared++
+            }
+        }
+        return cleared
+    }
 
     fun overlayPlugins(contentType: ContentType): Flow<List<PluginHandle<ReaderOverlayPlugin>>> =
         handles(Capability.READER_OVERLAY, contentType) { it.readerOverlay }
@@ -265,5 +287,51 @@ class PluginHost(private val context: Application, preferenceStore: PreferenceSt
     private companion object {
         const val RESCAN_DEBOUNCE_MS = 500L
         const val SESSION_QUEUE_SIZE = 64
+    }
+}
+
+sealed interface ClearCacheResult {
+    data object Cleared : ClearCacheResult
+
+    data object NotSupported : ClearCacheResult
+
+    data object Unavailable : ClearCacheResult
+
+    data object Failed : ClearCacheResult
+}
+
+internal suspend fun clearPluginCache(
+    entry: PluginEntry,
+    bundledPlugin: () -> KomaKitPlugin?,
+    transportFor: suspend (PluginEntry) -> PluginTransport,
+): ClearCacheResult {
+    if (!entry.isActive) return ClearCacheResult.Unavailable
+    return try {
+        when (entry.origin) {
+            PluginOrigin.Bundled -> {
+                val instance = bundledPlugin() ?: return ClearCacheResult.Unavailable
+                instance.clearCache()
+            }
+            is PluginOrigin.External -> {
+                transportFor(entry).call(PluginMethods.CLEAR_CACHE, PluginMethods.EMPTY_JSON)
+            }
+        }
+        ClearCacheResult.Cleared
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: PluginException.NotSupported) {
+        logcat.logcat("PluginHost", LogPriority.INFO) { "Plugin ${entry.id} does not support clearCache" }
+        ClearCacheResult.NotSupported
+    } catch (e: PluginException.Remote) {
+        if (e.code == PluginErrors.NOT_SUPPORTED) {
+            logcat.logcat("PluginHost", LogPriority.INFO) { "Plugin ${entry.id} does not support clearCache" }
+            ClearCacheResult.NotSupported
+        } else {
+            logcat.logcat("PluginHost", LogPriority.WARN) { "Plugin ${entry.id}: clearCache failed: ${e.message}" }
+            ClearCacheResult.Failed
+        }
+    } catch (e: Exception) {
+        logcat.logcat("PluginHost", LogPriority.WARN) { "Plugin ${entry.id}: clearCache failed: ${e.message}" }
+        ClearCacheResult.Failed
     }
 }

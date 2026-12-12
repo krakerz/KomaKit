@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -15,6 +17,7 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
@@ -40,6 +43,7 @@ class PluginSettingsScreen(val pluginId: String) : Screen {
             state = state,
             onBack = navigator::pop,
             onUpdate = screenModel::update,
+            onClearCache = screenModel::clearCache,
         )
     }
 }
@@ -49,6 +53,7 @@ internal fun PluginSettingsContent(
     state: PluginSettingsState,
     onBack: () -> Unit,
     onUpdate: (String, SettingValue) -> Unit,
+    onClearCache: () -> Unit = {},
 ) {
     val title = when (state) {
         is PluginSettingsState.Loaded -> state.name
@@ -60,6 +65,19 @@ internal fun PluginSettingsContent(
             AppBar(
                 title = title,
                 navigateUp = onBack,
+                actions = {
+                    if (state is PluginSettingsState.Loaded) {
+                        AppBarActions(
+                            persistentListOf(
+                                AppBar.Action(
+                                    title = stringResource(KMR.strings.plugin_clear_cache),
+                                    icon = Icons.Outlined.DeleteSweep,
+                                    onClick = onClearCache,
+                                ),
+                            ),
+                        )
+                    }
+                },
                 scrollBehavior = scrollBehavior,
             )
         },

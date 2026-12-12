@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.util.system.dpToPx
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import logcat.LogPriority
@@ -286,7 +287,11 @@ class WebtoonPageHolder(
             return
         }
         overlayJob = scope.launch {
-            viewer.activity.viewModel.pluginOverlayFor(page).collect(frame::setPluginOverlay)
+            combine(
+                viewer.activity.viewModel.pluginOverlayFor(page),
+                viewer.activity.viewModel.readerPreferences.showPluginOverlayBorders.changes(),
+            ) { state, showBorders -> state to showBorders }
+                .collect { (state, showBorders) -> frame.setPluginOverlay(state, showBorders) }
         }
     }
 

@@ -23,6 +23,14 @@ class PluginOverlayView(context: Context) : View(context) {
 
     var mapper: OverlayMapper? = null
 
+    var showBorders: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     private var state: PageOverlayState = PageOverlayState.Hidden
     private val rect = RectF()
     private val patchRect = RectF()
@@ -131,7 +139,9 @@ class PluginOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, 4f * density, 4f * density, scrimPaint)
         }
 
-        canvas.drawRoundRect(rect, 4f * density, 4f * density, outlinePaint)
+        if (showBorders) {
+            canvas.drawRoundRect(rect, 4f * density, 4f * density, outlinePaint)
+        }
 
         if (!box.style.drawText) return
 
@@ -160,13 +170,18 @@ class PluginOverlayView(context: Context) : View(context) {
         availH: Int,
     ) {
         val cached = layoutCache[cacheKey]
-        val layout = if (cached != null && cached.width == availW && cached.height == availH && cached.text == text) {
-            cached.layout
+        val entry = if (cached != null && cached.width == availW && cached.height == availH && cached.text == text) {
+            cached
         } else {
             val fitted = fitHorizontalLayout(text, fontScale, availW, availH)
-            layoutCache[cacheKey] = CachedLayout(availW, availH, text, fitted)
-            fitted
+            // StaticLayout holds a reference to the shared textPaint, so restore its fitted size on every draw.
+            CachedLayout(availW, availH, text, textPaint.textSize, fitted).also {
+                layoutCache[cacheKey] = it
+            }
         }
+
+        textPaint.textSize = entry.textSize
+        val layout = entry.layout
 
         val dx = rect.left + pad
         val dy = rect.top + pad + ((availH - layout.height).coerceAtLeast(0) / 2f)
@@ -271,6 +286,7 @@ class PluginOverlayView(context: Context) : View(context) {
         val width: Int,
         val height: Int,
         val text: String,
+        val textSize: Float,
         val layout: StaticLayout,
     )
 }
