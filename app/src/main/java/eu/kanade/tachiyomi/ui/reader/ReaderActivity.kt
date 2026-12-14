@@ -446,6 +446,7 @@ class ReaderActivity : BaseActivity() {
                             }
                         },
                         hasExtraPage = (state.dialog as? ReaderViewModel.Dialog.PageActions)?.extraPage != null,
+                        onRetranslate = viewModel::retranslatePage.takeIf { state.pluginOverlay.available },
                     )
                 }
 

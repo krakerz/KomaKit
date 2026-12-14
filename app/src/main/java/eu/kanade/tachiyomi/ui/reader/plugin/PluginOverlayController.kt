@@ -36,10 +36,12 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import rie_zel.komakit.plugin.api.PluginException
 import rie_zel.komakit.plugin.api.capability.ReaderOverlayPlugin
+import rie_zel.komakit.plugin.api.ipc.PluginErrors
 import rie_zel.komakit.plugin.api.model.BlobRef
 import rie_zel.komakit.plugin.api.model.ContentType
 import rie_zel.komakit.plugin.api.model.OverlayResult
 import rie_zel.komakit.plugin.api.model.PageContext
+import rie_zel.komakit.plugin.api.model.PageImage
 import rie_zel.komakit.plugin.host.PluginHandle
 import tachiyomi.core.common.util.system.logcat
 import java.util.IdentityHashMap
@@ -81,6 +83,7 @@ class PluginOverlayController(
 
     // Access-ordered: the eldest entry is the least recently used. Guarded by [lock].
     private val cache = LinkedHashMap<OverlayPageKey, Cached>(16, 0.75f, true)
+    private val forceRefreshKeys = HashSet<OverlayPageKey>()
     private val pageFlows = IdentityHashMap<ReaderPage, StateFlow<PageOverlayState>>()
     private val gates = HashMap<String, Gate>()
     private var lastWindow: List<String> = emptyList()
@@ -235,20 +238,12 @@ class PluginOverlayController(
         val old = synchronized(lock) {
             val values = cache.values.toList()
             cache.clear()
+            forceRefreshKeys.clear()
             pageFlows.clear()
             lastWindow = emptyList()
             values
         }
-        old.forEach { entry ->
-            when (entry) {
-                is Cached.Running -> entry.job.cancel()
-                is Cached.Done -> entry.boxes.forEach {
-                    it.mask?.recycle()
-                    it.patch?.recycle()
-                }
-                is Cached.Failed -> Unit
-            }
-        }
+        dropCachedEntries(old)
         version.update { it + 1 }
     }
 
@@ -262,10 +257,27 @@ class PluginOverlayController(
         activeChapterPrefetchId = null
         mutablePrefetchProgress.value = null
         val old = synchronized(lock) {
+            forceRefreshKeys.removeAll { it.pluginId == pluginId }
             val keys = cache.keys.filter { it.pluginId == pluginId }
             keys.mapNotNull { cache.remove(it) }
         }
-        old.forEach { entry ->
+        dropCachedEntries(old)
+        version.update { it + 1 }
+    }
+
+    /** Drops cached results for [pageIndex] in [chapterId] across all plugins and re-runs it. */
+    fun invalidatePage(chapterId: Long, pageIndex: Int) {
+        val old = synchronized(lock) {
+            handles.value.forEach { forceRefreshKeys.add(OverlayPageKey(it.id, chapterId, pageIndex)) }
+            val keys = cache.keys.filter { it.chapterId == chapterId && it.pageIndex == pageIndex }
+            keys.mapNotNull { cache.remove(it) }
+        }
+        dropCachedEntries(old)
+        version.update { it + 1 }
+    }
+
+    private fun dropCachedEntries(entries: List<Cached>) {
+        entries.forEach { entry ->
             when (entry) {
                 is Cached.Running -> entry.job.cancel()
                 is Cached.Done -> entry.boxes.forEach {
@@ -275,7 +287,6 @@ class PluginOverlayController(
                 is Cached.Failed -> Unit
             }
         }
-        version.update { it + 1 }
     }
 
     private fun buildPageFlow(page: ReaderPage, context: () -> PageContext?): StateFlow<PageOverlayState> =
@@ -345,15 +356,16 @@ class PluginOverlayController(
         synchronized(lock) {
             val existing = cache[key]
             if (existing != null) return (existing as? Cached.Running)?.job // cached or in flight; the lookup also refreshes the LRU order
+            val effectiveCtx = if (forceRefreshKeys.remove(key)) ctx.copy(forceRefresh = true) else ctx
             job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
                 val result = try {
                     if (visible) gate.visibleActive.update { it + 1 } else gate.visibleActive.first { it == 0 }
                     val processed = try {
-                        gate.permits.withPermit { handle.api.processPage(ctx, image) }
+                        processWithCancelledRetry(gate, handle, effectiveCtx, image)
                     } finally {
                         if (visible) gate.visibleActive.update { it - 1 }
                     }
-                    toDone(handle.id, key, ctx, processed)
+                    toDone(handle.id, key, effectiveCtx, processed)
                 } catch (e: CancellationException) {
                     synchronized(lock) { if ((cache[key] as? Cached.Running)?.job === this.coroutineContext[Job]) cache.remove(key) }
                     throw e
@@ -370,6 +382,27 @@ class PluginOverlayController(
         }
         job.start()
         return job
+    }
+
+    private suspend fun processWithCancelledRetry(
+        gate: Gate,
+        handle: PluginHandle<ReaderOverlayPlugin>,
+        ctx: PageContext,
+        image: PageImage,
+    ): OverlayResult {
+        var attempt = 0
+        while (true) {
+            try {
+                return gate.permits.withPermit { handle.api.processPage(ctx, image) }
+            } catch (e: PluginException.Remote) {
+                if (e.code == PluginErrors.CANCELLED && attempt == 0) {
+                    attempt++
+                    logcat(LogPriority.DEBUG) { "Plugin ${handle.id} cancelled page ${ctx.pageKey}; retrying once" }
+                    continue
+                }
+                throw e
+            }
+        }
     }
 
     private fun toDone(pluginId: String, key: OverlayPageKey, ctx: PageContext, result: OverlayResult): Cached.Done {

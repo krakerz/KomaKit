@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test
 import rie_zel.komakit.plugin.api.PluginDescriptor
 import rie_zel.komakit.plugin.api.PluginException
 import rie_zel.komakit.plugin.api.capability.ReaderOverlayPlugin
+import rie_zel.komakit.plugin.api.ipc.PluginErrors
 import rie_zel.komakit.plugin.api.model.ContentType
 import rie_zel.komakit.plugin.api.model.NormalizedRect
 import rie_zel.komakit.plugin.api.model.OverlayBox
@@ -32,11 +33,18 @@ class PluginOverlayControllerTest {
 
     private class FakePlugin : ReaderOverlayPlugin {
         val processed = mutableListOf<Int>()
+        val forceRefreshes = mutableListOf<Boolean>()
         var prefetchCalls = 0
         var failure: Exception? = null
+        var failFirstWith: Exception? = null
 
         override suspend fun processPage(page: PageContext, image: PageImage): OverlayResult {
             processed += page.pageIndex
+            forceRefreshes += page.forceRefresh
+            failFirstWith?.let {
+                failFirstWith = null
+                throw it
+            }
             failure?.let { throw it }
             return OverlayResult(listOf(box("a", "text ${page.pageIndex}")))
         }
@@ -221,6 +229,39 @@ class PluginOverlayControllerTest {
 
         settle(controller.overlay(page(0)) { context(0) }) // evicted, runs again
         plugin.processed shouldBe listOf(0, 1, 2, 0)
+    }
+
+    @Test
+    fun `remote CANCELLED error is retried once instead of sticking in Failed`() = runTest {
+        val plugin = FakePlugin().apply {
+            failFirstWith = PluginException.Remote(PluginErrors.CANCELLED, "Cancelled")
+        }
+        val controller = controller(plugin)
+
+        val state = settle(controller.overlay(page(0)) { context(0) })
+        plugin.processed shouldBe listOf(0, 0)
+        val ready = state.shouldBeInstanceOf<PageOverlayState.Ready>()
+        ready.boxes.single().box.originalText shouldBe "text 0"
+    }
+
+    @Test
+    fun `invalidatePage drops only that page and re-runs it`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+        val flow0 = controller.overlay(page(0)) { context(0) }
+        val flow1 = controller.overlay(page(1)) { context(1) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow0.collect {} }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow1.collect {} }
+        advanceUntilIdle()
+        plugin.processed shouldBe listOf(0, 1)
+
+        controller.invalidatePage(chapterId = 10, pageIndex = 0)
+        advanceUntilIdle()
+
+        plugin.processed shouldBe listOf(0, 1, 0)
+        plugin.forceRefreshes shouldBe listOf(false, false, true)
+        flow0.value.shouldBeInstanceOf<PageOverlayState.Ready>()
+        flow1.value.shouldBeInstanceOf<PageOverlayState.Ready>()
     }
 
     private companion object {

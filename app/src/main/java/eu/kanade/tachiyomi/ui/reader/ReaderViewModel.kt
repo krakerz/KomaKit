@@ -597,6 +597,12 @@ class ReaderViewModel @JvmOverloads constructor(
         )
 
         val previous = state.value.viewerChapters?.currChapter
+        if (previous?.chapter?.id != chapter.chapter.id) {
+            previous?.let { prev ->
+                currentSession(prev)?.let { pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterClosed(it)) }
+            }
+            currentSession(chapter)?.let { pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterOpened(it)) }
+        }
         withUIContext {
             mutableState.update {
                 // Add new references first to avoid unnecessary recycling
@@ -609,12 +615,6 @@ class ReaderViewModel @JvmOverloads constructor(
                     bookmarked = newChapters.currChapter.chapter.bookmark,
                 )
             }
-        }
-        if (previous?.chapter?.id != chapter.chapter.id) {
-            previous?.let { prev ->
-                currentSession(prev)?.let { pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterClosed(it)) }
-            }
-            currentSession(chapter)?.let { pluginHost.dispatchSessionEvent(ReadingSessionEvent.ChapterOpened(it)) }
         }
         return newChapters
     }
@@ -1248,6 +1248,13 @@ class ReaderViewModel @JvmOverloads constructor(
 
     fun openPageDialog(page: ReaderPage/* SY --> */, extraPage: ReaderPage? = null/* SY <-- */) {
         mutableState.update { it.copy(dialog = Dialog.PageActions(page, extraPage)) }
+    }
+
+    fun retranslatePage(useExtraPage: Boolean = false) {
+        val dialog = state.value.dialog as? Dialog.PageActions ?: return
+        val page = (if (useExtraPage) dialog.extraPage else dialog.page) ?: return
+        val chapterId = page.chapter.chapter.id ?: return
+        pluginOverlay.invalidatePage(chapterId, page.index)
     }
 
     fun openSettingsDialog() {
