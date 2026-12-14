@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.0] — 2026-12-14
+
+### Added
+- Whole-chapter plugin overlay prefetch when enabled by a plugin (`prefetch_chapter`) with chapter-scoped cancellation
+- Compact circular progress ring around the reader's top-right overlay status dot while prefetching or processing
+- Installed plugins and their settings in Settings search
+
 ## [0.3.1] — 2026-12-14
 
 ### Fixed

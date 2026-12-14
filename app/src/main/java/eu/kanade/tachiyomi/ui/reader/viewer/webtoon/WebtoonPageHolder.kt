@@ -290,8 +290,11 @@ class WebtoonPageHolder(
             combine(
                 viewer.activity.viewModel.pluginOverlayFor(page),
                 viewer.activity.viewModel.readerPreferences.showPluginOverlayBorders.changes(),
-            ) { state, showBorders -> state to showBorders }
-                .collect { (state, showBorders) -> frame.setPluginOverlay(state, showBorders) }
+                viewer.activity.viewModel.pluginOverlay.prefetchProgress,
+            ) { state, showBorders, prefetchProgress -> Triple(state, showBorders, prefetchProgress) }
+                .collect { (state, showBorders, prefetchProgress) ->
+                    frame.setPluginOverlay(state, showBorders, prefetchProgress)
+                }
         }
     }
 

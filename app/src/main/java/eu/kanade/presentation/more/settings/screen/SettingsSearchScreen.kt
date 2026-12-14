@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,13 +50,22 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.UpIcon
 import eu.kanade.presentation.more.settings.Preference
+import eu.kanade.presentation.more.settings.screen.plugins.PluginSettingsScreen
 import eu.kanade.presentation.more.settings.screen.plugins.SettingsPluginsScreen
 import eu.kanade.presentation.util.Screen
+import kotlinx.collections.immutable.toImmutableList
+import rie_zel.komakit.plugin.api.Capability
+import rie_zel.komakit.plugin.api.model.SettingItem
+import rie_zel.komakit.plugin.api.model.SettingsSchema
+import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.util.runOnEnterKeyPressed
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import cafe.adriel.voyager.core.screen.Screen as VoyagerScreen
 
 class SettingsSearchScreen : Screen() {
@@ -166,7 +176,7 @@ private fun SearchResult(
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
 
     val index = getIndex()
-    val result by produceState<List<SearchResultItem>?>(initialValue = null, searchKey) {
+    val result by produceState<List<SearchResultItem>?>(initialValue = null, searchKey, index) {
         value = index.asSequence()
             .flatMap { settingsData ->
                 settingsData.contents.asSequence()
@@ -263,17 +273,91 @@ private fun SearchResult(
 
 @Composable
 @NonRestartableComposable
-private fun getIndex() = settingScreens
-    // SY -->
-    .filter(SearchableSettings::isEnabled)
-    // SY <--
-    .map { screen ->
-        SettingsData(
-            title = stringResource(screen.getTitleRes()),
-            route = screen,
-            contents = screen.getPreferences(),
-        )
+private fun getIndex(): List<SettingsData> {
+    val staticScreens = settingScreens
+        // SY -->
+        .filter(SearchableSettings::isEnabled)
+        // SY <--
+        .map { screen ->
+            SettingsData(
+                title = stringResource(screen.getTitleRes()),
+                route = screen,
+                contents = screen.getPreferences(),
+            )
+        }
+    return staticScreens + getPluginSettingsIndex()
+}
+
+@Composable
+private fun getPluginSettingsIndex(): List<SettingsData> {
+    val host = remember { Injekt.get<PluginHost>() }
+    val entries by host.entries.collectAsState()
+    val pluginsTitle = stringResource(KMR.strings.pref_category_plugins)
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val pluginData by produceState<List<SettingsData>>(
+        initialValue = emptyList(),
+        entries,
+        pluginsTitle,
+        isLtr,
+    ) {
+        value = entries
+            .filter { it.isActive && Capability.SETTINGS in it.descriptor.capabilities }
+            .mapNotNull { entry ->
+                val schema = host.settingsSchema(entry.id) ?: return@mapNotNull null
+                val prefs = schema.toSearchPreferences()
+                if (prefs.isEmpty()) return@mapNotNull null
+                SettingsData(
+                    title = getLocalizedBreadcrumb(
+                        path = pluginsTitle,
+                        node = entry.descriptor.name,
+                        isLtr = isLtr,
+                    ),
+                    route = PluginSettingsScreen(entry.id),
+                    contents = prefs,
+                )
+            }
     }
+    return pluginData
+}
+
+/** Converts a plugin's [SettingsSchema] into [Preference] entries grouped by [SettingItem.Header]. */
+internal fun SettingsSchema.toSearchPreferences(): List<Preference> {
+    if (items.isEmpty()) return emptyList()
+    val result = mutableListOf<Preference>()
+    var currentHeader: String? = null
+    val grouped = mutableListOf<Preference.PreferenceItem<out Any, out Any>>()
+
+    fun flushGroup() {
+        val header = currentHeader ?: return
+        if (grouped.isNotEmpty()) {
+            result += Preference.PreferenceGroup(
+                title = header,
+                preferenceItems = grouped.toImmutableList(),
+            )
+            grouped.clear()
+        }
+        currentHeader = null
+    }
+
+    for (item in items) {
+        if (item is SettingItem.Header) {
+            flushGroup()
+            currentHeader = item.title.takeIf { it.isNotBlank() }
+        } else {
+            val pref = Preference.PreferenceItem.TextPreference(
+                title = item.title,
+                subtitle = item.summary,
+            )
+            if (currentHeader != null) {
+                grouped += pref
+            } else {
+                result += pref
+            }
+        }
+    }
+    flushGroup()
+    return result
+}
 
 private fun getLocalizedBreadcrumb(path: String, node: String?, isLtr: Boolean): String {
     return if (node == null) {

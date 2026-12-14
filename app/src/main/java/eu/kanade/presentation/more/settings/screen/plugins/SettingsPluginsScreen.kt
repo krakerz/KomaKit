@@ -65,6 +65,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import rie_zel.komakit.plugin.api.Capability
+import rie_zel.komakit.plugin.host.PluginHost
 import rie_zel.komakit.plugin.host.PluginStatus
 import rie_zel.komakit.plugin.host.TrustState
 import rie_zel.komakit.ui.icons.lucide.LucideIcons
@@ -76,6 +77,8 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.presentation.core.util.secondaryItemAlpha
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 object SettingsPluginsScreen : SearchableSettings {
     @Suppress("unused")
@@ -86,14 +89,29 @@ object SettingsPluginsScreen : SearchableSettings {
     override fun getTitleRes() = KMR.strings.pref_category_plugins
 
     @Composable
-    override fun getPreferences(): List<Preference> = listOf(
-        Preference.PreferenceItem.TextPreference(
-            title = stringResource(KMR.strings.pref_category_plugins),
-        ),
-        Preference.PreferenceItem.TextPreference(
-            title = stringResource(KMR.strings.action_revoke_trust),
-        ),
-    )
+    override fun getPreferences(): List<Preference> {
+        val entries by remember { Injekt.get<PluginHost>().entries }.collectAsState()
+        return buildList {
+            add(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(KMR.strings.pref_category_plugins),
+                ),
+            )
+            add(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(KMR.strings.action_revoke_trust),
+                ),
+            )
+            entries.forEach { entry ->
+                add(
+                    Preference.PreferenceItem.TextPreference(
+                        title = entry.descriptor.name,
+                        subtitle = entry.descriptor.description,
+                    ),
+                )
+            }
+        }
+    }
 
     @Composable
     override fun Content() {

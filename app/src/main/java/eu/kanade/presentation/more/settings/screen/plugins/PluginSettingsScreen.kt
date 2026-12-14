@@ -5,11 +5,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import cafe.adriel.voyager.core.model.rememberScreenModel
@@ -18,9 +22,12 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.more.settings.LocalPreferenceHighlighted
+import eu.kanade.presentation.more.settings.screen.SearchableSettings
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.coroutines.delay
 import rie_zel.komakit.plugin.api.model.SettingItem
 import rie_zel.komakit.plugin.api.model.SettingOption
 import rie_zel.komakit.plugin.api.model.SettingValue
@@ -30,6 +37,7 @@ import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.LoadingScreen
+import kotlin.time.Duration.Companion.seconds
 
 class PluginSettingsScreen(val pluginId: String) : Screen {
 
@@ -95,8 +103,24 @@ internal fun PluginSettingsContent(
             }
 
             is PluginSettingsState.Loaded -> {
+                val listState = rememberLazyListState()
+                val highlightKey = remember { SearchableSettings.highlightKey }
+                if (highlightKey != null) {
+                    LaunchedEffect(state.items) {
+                        val index = state.items.indexOfFirst {
+                            it !is SettingItem.Header && it.title == highlightKey
+                        }
+                        if (index >= 0) {
+                            delay(0.5.seconds)
+                            listState.animateScrollToItem(index)
+                        }
+                        SearchableSettings.highlightKey = null
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
+                    state = listState,
                     contentPadding = PaddingValues(
                         top = contentPadding.calculateTopPadding(),
                         bottom = contentPadding.calculateBottomPadding() + androidx.compose.material3.MaterialTheme.padding.medium,
@@ -106,11 +130,14 @@ internal fun PluginSettingsContent(
                         items = state.items,
                         key = { item -> "${item::class.simpleName}:${item.key}:${item.title}" },
                     ) { item ->
-                        PluginSettingItem(
-                            item = item,
-                            value = state.values[item.key],
-                            onUpdate = onUpdate,
-                        )
+                        val highlighted = item !is SettingItem.Header && item.title == highlightKey
+                        CompositionLocalProvider(LocalPreferenceHighlighted provides highlighted) {
+                            PluginSettingItem(
+                                item = item,
+                                value = state.values[item.key],
+                                onUpdate = onUpdate,
+                            )
+                        }
                     }
                 }
             }

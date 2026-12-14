@@ -93,6 +93,8 @@ import logcat.LogPriority
 import rie_zel.komakit.plugin.api.model.PageContext
 import rie_zel.komakit.plugin.api.model.ReadingSessionEvent
 import rie_zel.komakit.plugin.api.model.SessionContext
+import rie_zel.komakit.plugin.api.model.SettingItem
+import rie_zel.komakit.plugin.api.model.SettingValue
 import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.core.common.preference.toggle
 import tachiyomi.core.common.storage.UniFileTempFileManager
@@ -166,7 +168,16 @@ class ReaderViewModel @JvmOverloads constructor(
     val eventFlow = eventChannel.receiveAsFlow()
 
     private val pluginHost: PluginHost = Injekt.get()
-    val pluginOverlay = PluginOverlayController(pluginHost::overlayPlugins, viewModelScope)
+    val pluginOverlay = PluginOverlayController(
+        pluginHost::overlayPlugins,
+        viewModelScope,
+        isChapterPrefetchEnabled = { id ->
+            pluginHost.settingValue(
+                id,
+                SettingItem.Toggle(key = "prefetch_chapter", title = "", default = false),
+            ).get() == SettingValue.Bool(true)
+        },
+    )
     private val pluginActions = ReaderPluginActions(pluginHost::actionPlugins, viewModelScope, pluginOverlay::invalidatePlugin)
 
     init {
@@ -745,6 +756,11 @@ class ReaderViewModel @JvmOverloads constructor(
                 pluginPageContext(next, withBounds = false)?.let { next to it }
             },
         )
+        selectedChapter.chapter.id?.let { chapterId ->
+            pluginOverlay.prefetchChapter(chapterId, pages) { next ->
+                pluginPageContext(next, withBounds = false)
+            }
+        }
 
         // Save last page read and mark as read if needed
         viewModelScope.launchNonCancellable {

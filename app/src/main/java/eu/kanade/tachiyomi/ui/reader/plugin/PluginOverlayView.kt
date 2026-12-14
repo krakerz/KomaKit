@@ -8,6 +8,7 @@ import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -24,6 +25,14 @@ class PluginOverlayView(context: Context) : View(context) {
     var mapper: OverlayMapper? = null
 
     var showBorders: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    var prefetchProgress: PrefetchProgress? = null
         set(value) {
             if (field != value) {
                 field = value
@@ -60,6 +69,18 @@ class PluginOverlayView(context: Context) : View(context) {
         strokeWidth = 1.5f * density
         color = Color.WHITE
     }
+    private val progressArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        strokeCap = Paint.Cap.ROUND
+        color = ACCENT_LIGHT_BLUE
+    }
+    private val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        color = 0x55FFFFFF
+    }
+    private val progressRect = RectF()
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     private val layoutCache = HashMap<String, CachedLayout>()
@@ -88,13 +109,25 @@ class PluginOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         when (val current = state) {
             PageOverlayState.Hidden -> return
-            PageOverlayState.Processing -> drawStatusDot(canvas, ACCENT_LIGHT_BLUE)
-            is PageOverlayState.Failed -> drawStatusDot(canvas, FAILED_DOT_COLOR)
+            PageOverlayState.Processing -> {
+                drawStatusDot(canvas, ACCENT_LIGHT_BLUE)
+                drawCompactProgressRing(canvas)
+            }
+            is PageOverlayState.Failed -> {
+                drawStatusDot(canvas, FAILED_DOT_COLOR)
+                if (prefetchProgress != null) {
+                    drawCompactProgressRing(canvas)
+                }
+            }
             is PageOverlayState.Ready -> {
                 current.boxes.forEach { renderBox ->
                     if (mapNormalized(renderBox.box.rect, rect)) {
                         drawBox(canvas, renderBox)
                     }
+                }
+                if (prefetchProgress != null) {
+                    drawStatusDot(canvas, ACCENT_LIGHT_BLUE)
+                    drawCompactProgressRing(canvas)
                 }
             }
         }
@@ -108,6 +141,26 @@ class PluginOverlayView(context: Context) : View(context) {
         dotPaint.color = color
         canvas.drawCircle(cx, cy, radius, dotPaint)
         canvas.drawCircle(cx, cy, radius, dotRingPaint)
+    }
+
+    private fun drawCompactProgressRing(canvas: Canvas) {
+        val cx = width - 16f * density
+        val cy = 16f * density
+        if (cx <= 0f || cy <= 0f) return
+        val ringRadius = 8.5f * density
+        progressRect.set(cx - ringRadius, cy - ringRadius, cx + ringRadius, cy + ringRadius)
+        canvas.drawArc(progressRect, 0f, 360f, false, progressTrackPaint)
+        val progress = prefetchProgress
+        if (progress != null && progress.total > 0) {
+            val sweep = (360f * progress.completed / progress.total).coerceIn(0f, 360f)
+            if (sweep > 0f) {
+                canvas.drawArc(progressRect, -90f, sweep, false, progressArcPaint)
+            }
+        } else {
+            val startAngle = (SystemClock.uptimeMillis() % 900L) * 360f / 900f - 90f
+            canvas.drawArc(progressRect, startAngle, 220f, false, progressArcPaint)
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun drawBox(canvas: Canvas, renderBox: RenderBox) {
