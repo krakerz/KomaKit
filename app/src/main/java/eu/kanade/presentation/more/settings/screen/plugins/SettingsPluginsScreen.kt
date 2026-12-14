@@ -56,12 +56,14 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.manga.components.MarkdownRender
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import rie_zel.komakit.plugin.api.Capability
 import rie_zel.komakit.plugin.host.PluginStatus
 import rie_zel.komakit.plugin.host.TrustState
@@ -531,9 +533,10 @@ private fun PluginChangelogDialog(
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodyMedium,
+                MarkdownRender(
+                    content = body,
+                    flavour = remember { GFMFlavourDescriptor() },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },

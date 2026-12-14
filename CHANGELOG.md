@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.1] — 2026-12-14
+
+### Fixed
+- Native crash when reading downloaded CBZ/archive chapters
+- Markdown formatting in the plugin changelog popup
+
 ## [0.3.0] — 2026-12-13
 
 ### Added
