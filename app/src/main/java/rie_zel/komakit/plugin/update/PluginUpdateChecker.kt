@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.parseAs
+import eu.kanade.tachiyomi.plugin.bundled.BundledTrackerPlugins
 import kotlinx.serialization.json.Json
 import rie_zel.komakit.plugin.host.PluginEntry
 import rie_zel.komakit.plugin.host.PluginOrigin
@@ -16,6 +17,9 @@ data class KnownPluginRelease(
     val packageName: String,
     val repository: String,
     val assetPattern: Regex,
+    val tagPrefix: String = "",
+    val bundledPluginId: String? = null,
+    val bundledVersionCode: Long = 0L,
 )
 
 val KnownPluginReleases = listOf(
@@ -23,6 +27,22 @@ val KnownPluginReleases = listOf(
         packageName = "rie_zel.komakit.fukidashi",
         repository = "krakerz/Fukidashi-Server",
         assetPattern = Regex("^fukidashi-komakit-plugin-v.+-release\\.apk$"),
+    ),
+    KnownPluginRelease(
+        packageName = "rie_zel.komakit.bundled.myanimelist",
+        repository = "krakerz/KomaKit",
+        assetPattern = Regex("^komakit-mal-v.+-release\\.apk$"),
+        tagPrefix = "plugin-mal-v",
+        bundledPluginId = BundledTrackerPlugins.MYANIMELIST_ID,
+        bundledVersionCode = 100L,
+    ),
+    KnownPluginRelease(
+        packageName = "rie_zel.komakit.bundled.anilist",
+        repository = "krakerz/KomaKit",
+        assetPattern = Regex("^komakit-anilist-v.+-release\\.apk$"),
+        tagPrefix = "plugin-anilist-v",
+        bundledPluginId = BundledTrackerPlugins.ANILIST_ID,
+        bundledVersionCode = 100L,
     ),
 )
 
@@ -32,6 +52,14 @@ data class PluginUpdate(
     val versionCode: Long,
     val downloadUrl: String,
     val releaseLink: String,
+    val changelog: String = "",
+)
+
+data class PluginReleaseCheck(
+    val latestVersion: String,
+    val changelog: String,
+    val releaseLink: String,
+    val update: PluginUpdate?,
 )
 
 class PluginUpdateChecker(
@@ -40,32 +68,59 @@ class PluginUpdateChecker(
 ) {
 
     /** The newer published release of a trusted external [entry], or null when up to date or not updatable. */
-    suspend fun check(entry: PluginEntry): PluginUpdate? {
-        val origin = entry.origin as? PluginOrigin.External ?: return null
+    suspend fun check(entry: PluginEntry): PluginUpdate? = checkRelease(entry)?.update
+
+    /** Fetches the latest release metadata (including changelog) and optional [PluginUpdate] for [entry]. */
+    suspend fun checkRelease(entry: PluginEntry): PluginReleaseCheck? {
         val known = knownRelease(entry) ?: return null
 
         val release = with(json) {
-            network.client
-                .newCall(GET("https://api.github.com/repos/${known.repository}/releases/latest"))
-                .awaitSuccess()
-                .parseAs<GithubRelease>()
+            if (known.tagPrefix.isEmpty()) {
+                network.client
+                    .newCall(GET("https://api.github.com/repos/${known.repository}/releases/latest"))
+                    .awaitSuccess()
+                    .parseAs<GithubRelease>()
+            } else {
+                network.client
+                    .newCall(GET("https://api.github.com/repos/${known.repository}/releases?per_page=20"))
+                    .awaitSuccess()
+                    .parseAs<List<GithubRelease>>()
+                    .firstOrNull { !it.draft && !it.preRelease && it.version.startsWith(known.tagPrefix) }
+                    ?: return null
+            }
         }
-        return pickUpdate(release, known, origin)
+        return PluginReleaseCheck(
+            latestVersion = release.version.removePrefix(known.tagPrefix).removePrefix("v"),
+            changelog = release.info.trim(),
+            releaseLink = release.releaseLink,
+            update = pickUpdate(release, known, entry.origin),
+        )
     }
 }
 
-/** The release source of [entry] when it is a trusted external plugin KomaKit can update, else null. */
-fun knownRelease(entry: PluginEntry): KnownPluginRelease? {
-    val origin = entry.origin as? PluginOrigin.External ?: return null
-    if (entry.trust != TrustState.TRUSTED) return null
-    return KnownPluginReleases.firstOrNull { it.packageName == origin.packageName }
+/** The release source of [entry] when it is an updatable bundled or trusted external plugin, else null. */
+fun knownRelease(entry: PluginEntry): KnownPluginRelease? = when (val origin = entry.origin) {
+    PluginOrigin.Bundled -> KnownPluginReleases.firstOrNull { it.bundledPluginId == entry.id }
+    is PluginOrigin.External -> {
+        if (entry.trust != TrustState.TRUSTED) {
+            null
+        } else {
+            KnownPluginReleases.firstOrNull { it.packageName == origin.packageName }
+        }
+    }
 }
 
 private val TagRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
 
 /** `v0.7.0` -> 700 (major * 10000 + minor * 100 + patch, the plugin's versionCode scheme); null if not `M.m.p`. */
-fun parseTagVersionCode(tag: String): Long? {
-    val (major, minor, patch) = TagRegex.matchEntire(tag.trim())?.destructured ?: return null
+fun parseTagVersionCode(tag: String, tagPrefix: String = ""): Long? {
+    val stripped = if (tagPrefix.isNotEmpty()) {
+        if (!tag.trim().startsWith(tagPrefix)) return null
+        tag.trim().removePrefix(tagPrefix)
+    } else {
+        tag.trim()
+    }
+    val (major, minor, patch) = TagRegex.matchEntire(stripped)?.destructured ?: return null
     val (m, n, p) = listOf(major, minor, patch).map { it.toLongOrNull() ?: return null }
     if (n >= 100 || p >= 100) return null
     return m * 10_000 + n * 100 + p
@@ -75,16 +130,21 @@ fun pickAsset(assets: List<GitHubAsset>, pattern: Regex): GitHubAsset? =
     assets.firstOrNull { pattern.matches(it.name) }
 
 /** The update [release] offers over the installed [installed] plugin, or null. */
-fun pickUpdate(release: GithubRelease, known: KnownPluginRelease, installed: PluginOrigin.External): PluginUpdate? {
+fun pickUpdate(release: GithubRelease, known: KnownPluginRelease, installed: PluginOrigin): PluginUpdate? {
     if (release.draft || release.preRelease) return null
-    val code = parseTagVersionCode(release.version) ?: return null
-    if (code <= installed.versionCode) return null
+    val installedCode = when (installed) {
+        is PluginOrigin.External -> installed.versionCode
+        PluginOrigin.Bundled -> known.bundledVersionCode
+    }
+    val code = parseTagVersionCode(release.version, known.tagPrefix) ?: return null
+    if (code <= installedCode) return null
     val asset = pickAsset(release.assets, known.assetPattern) ?: return null
     return PluginUpdate(
-        packageName = installed.packageName,
-        version = release.version.removePrefix("v"),
+        packageName = known.packageName,
+        version = release.version.removePrefix(known.tagPrefix).removePrefix("v"),
         versionCode = code,
         downloadUrl = asset.downloadLink,
         releaseLink = release.releaseLink,
+        changelog = release.info.trim(),
     )
 }

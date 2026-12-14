@@ -17,8 +17,10 @@ class ReaderPageImage(private val streamFn: () -> InputStream) : PageImage {
 fun ReaderPage.toPageImage(): PageImage? = stream?.let(::ReaderPageImage)
 
 /** Decoded size of the image, or 0 x 0 when it can't be read. Blocking: call on an IO dispatcher. */
-fun readBounds(streamFn: () -> InputStream): Pair<Int, Int> {
+fun readBounds(streamFn: () -> InputStream): Pair<Int, Int> = try {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     streamFn().use { BitmapFactory.decodeStream(it, null, options) }
-    return maxOf(options.outWidth, 0) to maxOf(options.outHeight, 0)
+    maxOf(options.outWidth, 0) to maxOf(options.outHeight, 0)
+} catch (_: Exception) {
+    0 to 0
 }

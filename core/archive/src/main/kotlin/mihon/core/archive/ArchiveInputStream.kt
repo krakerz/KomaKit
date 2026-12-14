@@ -14,6 +14,7 @@ class ArchiveInputStream(
     // SY -->
     encrypted: Boolean,
     // SY <--
+    private val onClose: (() -> Unit)? = null,
 ) : InputStream() {
     private val lock = Any()
 
@@ -42,14 +43,33 @@ class ArchiveInputStream(
     private val oneByteBuffer = ByteBuffer.allocateDirect(1)
 
     override fun read(): Int {
-        read(oneByteBuffer)
-        return if (oneByteBuffer.hasRemaining()) oneByteBuffer.get().toUByte().toInt() else -1
+        synchronized(lock) {
+            if (isClosed) return -1
+            read(oneByteBuffer)
+            return if (oneByteBuffer.hasRemaining()) oneByteBuffer.get().toUByte().toInt() else -1
+        }
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
-        val buffer = ByteBuffer.wrap(b, off, len)
-        read(buffer)
-        return if (buffer.hasRemaining()) buffer.remaining() else -1
+        if (off < 0 || len < 0 || len > b.size - off) {
+            throw IndexOutOfBoundsException()
+        }
+        if (len == 0) return 0
+        synchronized(lock) {
+            if (isClosed) return -1
+            val buffer = if (off == 0 && len == b.size) {
+                ByteBuffer.wrap(b)
+            } else {
+                ByteBuffer.allocate(len)
+            }
+            read(buffer)
+            val count = buffer.remaining()
+            if (count <= 0) return -1
+            if (off != 0 || len != b.size) {
+                buffer.get(b, off, count)
+            }
+            return count
+        }
     }
 
     private fun read(buffer: ByteBuffer) {
@@ -62,9 +82,9 @@ class ArchiveInputStream(
         synchronized(lock) {
             if (isClosed) return
             isClosed = true
+            Archive.readFree(archive)
         }
-
-        Archive.readFree(archive)
+        onClose?.invoke()
     }
 
     fun getNextEntry(): MihonArchiveEntry? {

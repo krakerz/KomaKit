@@ -33,6 +33,9 @@ data class PluginRowUi(
     val signerFingerprint: String?,
     /** Null when no update check applies or nothing is newer; the row shows it by state. */
     val update: PluginUpdateUi? = null,
+    val changelog: String? = null,
+    val changelogVersion: String? = null,
+    val releaseLink: String? = null,
 )
 
 sealed interface PluginUpdateUi {
@@ -65,6 +68,9 @@ sealed interface PluginsDialog {
 
     @Immutable
     data class ClearCaches(val plugins: ImmutableList<PluginRowUi>) : PluginsDialog
+
+    @Immutable
+    data class Changelog(val row: PluginRowUi) : PluginsDialog
 }
 
 sealed interface PluginSettingsState {

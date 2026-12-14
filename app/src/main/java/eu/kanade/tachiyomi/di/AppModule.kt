@@ -31,6 +31,7 @@ import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.network.JavaScriptEngine
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.plugin.bundled.BundledTrackerPlugins
 import eu.kanade.tachiyomi.source.AndroidSourceManager
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import exh.eh.EHentaiUpdateHelper
@@ -181,7 +182,7 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { DownloadManager(app) }
         addSingletonFactory { DownloadCache(app) }
 
-        addSingletonFactory { TrackerManager() }
+        addSingletonFactory { TrackerManager(pluginHost = get()) }
         addSingletonFactory { DelayedTrackingStore(app) }
 
         addSingletonFactory { ImageSaver(app) }
@@ -207,7 +208,12 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { ConnectionsManager() }
         // <-- AM (CONNECTIONS)
 
-        addSingletonFactory { PluginHost(app, get()) }
+        addSingletonFactory {
+            PluginHost(app, get()).apply {
+                registerBundled(BundledTrackerPlugins.myAnimeList({ get() }, { get() }))
+                registerBundled(BundledTrackerPlugins.aniList { get() })
+            }
+        }
         addSingletonFactory { PluginUpdateChecker(get(), get()) }
         addSingletonFactory { PluginUpdateInstaller(app, get()) }
 

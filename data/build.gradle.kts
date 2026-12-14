@@ -36,4 +36,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.protobuf)
 
     api(libs.bundles.sqldelight)
+
+    testImplementation(libs.bundles.test)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }

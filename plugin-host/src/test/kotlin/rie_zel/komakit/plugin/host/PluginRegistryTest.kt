@@ -210,6 +210,37 @@ class PluginRegistryTest {
             }
         }
     }
+
+    @Test
+    fun `trusted ready external plugin shadows bundled plugin with matching id`() = runTest {
+        val registry = registry()
+        val id = bundledId("myanimelist")
+        registry.registerBundled(bundled("myanimelist", enabledByDefault = true))
+        store.trust(id, "sha1")
+
+        val entries = scanned(registry, candidate(id, sha = "sha1"))
+
+        entries.size shouldBe 1
+        (entries.single().origin is PluginOrigin.External) shouldBe true
+        registry.isBundledActive(id) shouldBe false
+    }
+
+    @Test
+    fun `untrusted or crashed external plugin does not shadow bundled plugin`() = runTest {
+        val registry = registry()
+        val id = bundledId("myanimelist")
+        registry.registerBundled(bundled("myanimelist", enabledByDefault = true))
+
+        val untrustedEntries = scanned(registry, candidate(id, sha = "sha1"))
+        untrustedEntries.count { it.origin is PluginOrigin.Bundled } shouldBe 1
+        registry.isBundledActive(id) shouldBe true
+
+        store.trust(id, "sha1")
+        registry.markCrashed(id)
+        val crashedEntries = registry.current(this)
+        crashedEntries.count { it.origin is PluginOrigin.Bundled } shouldBe 1
+        registry.isBundledActive(id) shouldBe true
+    }
 }
 
 internal class FakeScanner : PluginPackageScanner {

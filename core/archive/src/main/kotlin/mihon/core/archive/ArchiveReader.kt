@@ -8,6 +8,11 @@ import java.io.Closeable
 import java.io.InputStream
 
 class ArchiveReader(pfd: ParcelFileDescriptor) : Closeable {
+    private val mmapLock = Any()
+    private var openStreams = 0
+    private var isClosed = false
+    private var isUnmapped = false
+
     val size = pfd.statSize
     val address = Os.mmap(0, size, OsConstants.PROT_READ, OsConstants.MAP_PRIVATE, pfd.fileDescriptor, 0)
 
@@ -23,16 +28,13 @@ class ArchiveReader(pfd: ParcelFileDescriptor) : Closeable {
     }
     // SY <--
 
-    inline fun <T> useEntries(block: (Sequence<ArchiveEntry>) -> T): T = ArchiveInputStream(
-        address,
-        size,
-        // SY -->
-        encrypted,
-        // SY <--
-    ).use { block(generateSequence { it.getNextEntry() }) }
+    inline fun <T> useEntries(block: (Sequence<ArchiveEntry>) -> T): T {
+        val stream = openArchiveStream(encrypted) ?: return block(emptySequence())
+        return stream.use { block(generateSequence { it.getNextEntry() }) }
+    }
 
     fun getInputStream(entryName: String): InputStream? {
-        val archive = ArchiveInputStream(address, size, /* SY --> */ encrypted /* SY <-- */)
+        val archive = openArchiveStream(encrypted) ?: return null
         try {
             while (true) {
                 val entry = archive.getNextEntry() ?: break
@@ -46,6 +48,34 @@ class ArchiveReader(pfd: ParcelFileDescriptor) : Closeable {
         }
         archive.close()
         return null
+    }
+
+    @PublishedApi
+    internal fun openArchiveStream(useEncryption: Boolean): ArchiveInputStream? {
+        synchronized(mmapLock) {
+            if (isClosed) return null
+            openStreams++
+        }
+        return try {
+            ArchiveInputStream(address, size, useEncryption, ::releaseStream)
+        } catch (t: Throwable) {
+            releaseStream()
+            throw t
+        }
+    }
+
+    private fun releaseStream() {
+        synchronized(mmapLock) {
+            openStreams--
+            maybeUnmapLocked()
+        }
+    }
+
+    private fun maybeUnmapLocked() {
+        if (isClosed && openStreams <= 0 && !isUnmapped) {
+            isUnmapped = true
+            Os.munmap(address, size)
+        }
     }
 
     // SY -->
@@ -84,6 +114,9 @@ class ArchiveReader(pfd: ParcelFileDescriptor) : Closeable {
     // SY <--
 
     override fun close() {
-        Os.munmap(address, size)
+        synchronized(mmapLock) {
+            isClosed = true
+            maybeUnmapLocked()
+        }
     }
 }

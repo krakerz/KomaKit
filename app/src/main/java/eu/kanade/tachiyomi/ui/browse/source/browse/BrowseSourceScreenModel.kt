@@ -239,7 +239,11 @@ open class BrowseSourceScreenModel(
                         // SY -->
                         .combineMetadata(metadata)
                         // SY <--
-                        .stateIn(ioCoroutineScope)
+                        .stateIn(
+                            ioCoroutineScope,
+                            SharingStarted.WhileSubscribed(5_000),
+                            manga to metadata,
+                        )
                 }
                     .filter { !hideInLibraryItems || !it.value.first.favorite }
             }

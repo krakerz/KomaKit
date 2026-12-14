@@ -48,7 +48,7 @@ class PluginUpdateInstaller(
 
     suspend fun install(
         update: PluginUpdate,
-        installed: PluginOrigin.External,
+        installed: PluginOrigin,
         onProgress: (Float) -> Unit,
     ): PluginUpdateResult = withContext(Dispatchers.IO) {
         val dir = File(context.externalCacheDir ?: context.cacheDir, "plugin-updates").apply { mkdirs() }
@@ -84,6 +84,7 @@ class PluginUpdateInstaller(
                 signatureSha256 = signatureSha256(info),
                 update = update,
                 installed = installed,
+                selfSignatureSha256 = if (installed is PluginOrigin.Bundled) selfSignatureSha256() else null,
             )
         }
         if (failure != null) {
@@ -110,6 +111,23 @@ class PluginUpdateInstaller(
             pm.getPackageArchiveInfo(file.absolutePath, flags)
         }
     }
+
+    private fun selfSignatureSha256(): String? {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, flags)
+        }
+        return signatureSha256(info)
+    }
 }
 
 /** Null when the downloaded APK may replace [installed]: same package, newer, same signing key. */
@@ -118,11 +136,18 @@ fun verifyUpdate(
     versionCode: Long,
     signatureSha256: String?,
     update: PluginUpdate,
-    installed: PluginOrigin.External,
-): PluginUpdateFailure? = when {
-    packageName != update.packageName || packageName != installed.packageName -> PluginUpdateFailure.Rejected
-    versionCode <= installed.versionCode -> PluginUpdateFailure.Rejected
-    signatureSha256 == null || !signatureSha256.equals(installed.signatureSha256, ignoreCase = true) ->
-        PluginUpdateFailure.SignatureMismatch
-    else -> null
+    installed: PluginOrigin,
+    selfSignatureSha256: String? = null,
+): PluginUpdateFailure? {
+    val (expectedPackage, minVersionCode, expectedSignature) = when (installed) {
+        is PluginOrigin.External -> Triple(installed.packageName, installed.versionCode, installed.signatureSha256)
+        PluginOrigin.Bundled -> Triple(update.packageName, 0L, selfSignatureSha256)
+    }
+    return when {
+        packageName != update.packageName || packageName != expectedPackage -> PluginUpdateFailure.Rejected
+        versionCode <= minVersionCode -> PluginUpdateFailure.Rejected
+        signatureSha256 == null || !signatureSha256.equals(expectedSignature, ignoreCase = true) ->
+            PluginUpdateFailure.SignatureMismatch
+        else -> null
+    }
 }

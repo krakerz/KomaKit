@@ -7,18 +7,33 @@ import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.anilist.dto.ALOAuth
+import eu.kanade.tachiyomi.data.track.applyTo
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
+import eu.kanade.tachiyomi.data.track.toTrackSearch
 import exh.log.xLogW
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import rie_zel.komakit.plugin.api.ProvisionalPluginApi
+import rie_zel.komakit.plugin.api.capability.TrackerPlugin
+import rie_zel.komakit.plugin.api.model.ContentType
+import rie_zel.komakit.plugin.api.model.TrackEntryRef
+import rie_zel.komakit.plugin.api.model.TrackProgress
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.injectLazy
 import tachiyomi.domain.track.model.Track as DomainTrack
 
-class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
+@OptIn(ProvisionalPluginApi::class)
+class Anilist(
+    id: Long,
+    private val externalPluginProvider: () -> TrackerPlugin? = { null },
+) : BaseTracker(id, "AniList"), DeletableTracker {
 
     companion object {
         const val READING = 1L
@@ -37,6 +52,7 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
 
     private val json: Json by injectLazy()
 
+    private val externalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val interceptor by lazy { AnilistInterceptor(this, getPassword()) }
 
     private val api by lazy { AnilistApi(client, interceptor) }
@@ -147,11 +163,14 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
     }
 
     override suspend fun update(track: Track, didReadChapter: Boolean): Track {
-        // If user was using API v1 fetch library_id
-        if (track.library_id == null || track.library_id!! == 0L) {
-            val libManga = api.findLibManga(track, getUsername().toInt())
-                ?: throw Exception("$track not found on user library")
-            track.library_id = libManga.library_id
+        val ext = externalPluginProvider()
+        if (ext == null) {
+            // If user was using API v1 fetch library_id
+            if (track.library_id == null || track.library_id!! == 0L) {
+                val libManga = api.findLibManga(track, getUsername().toInt())
+                    ?: throw Exception("$track not found on user library")
+                track.library_id = libManga.library_id
+            }
         }
 
         if (track.status != COMPLETED) {
@@ -168,6 +187,15 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
             }
         }
 
+        if (ext != null) {
+            val progress = TrackProgress(
+                progress = track.last_chapter_read,
+                status = track.status.toString(),
+                score = track.score,
+            )
+            return ext.updateProgress(track.remote_id.toString(), progress).applyTo(track)
+        }
+
         return api.updateLibManga(track)
     }
 
@@ -181,6 +209,14 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
     }
 
     override suspend fun bind(track: Track, hasReadChapters: Boolean): Track {
+        externalPluginProvider()?.let { ext ->
+            val ref = TrackEntryRef(
+                mangaId = track.manga_id,
+                title = track.title,
+                contentType = ContentType.MANGA,
+            )
+            return ext.bind(ref, track.remote_id.toString()).applyTo(track)
+        }
         val remoteTrack = api.findLibManga(track, getUsername().toInt())
         return if (remoteTrack != null) {
             track.copyPersonalFrom(remoteTrack, copyRemotePrivate = false)
@@ -201,10 +237,18 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
     }
 
     override suspend fun search(query: String): List<TrackSearch> {
+        externalPluginProvider()?.let { ext ->
+            return ext.search(query, ContentType.MANGA).map { it.toTrackSearch(id) }
+        }
         return api.search(query)
     }
 
     override suspend fun refresh(track: Track): Track {
+        externalPluginProvider()?.let { ext ->
+            val status = ext.getStatus(track.remote_id.toString())
+                ?: throw Exception("Could not find manga")
+            return status.applyTo(track)
+        }
         val remoteTrack = api.getLibManga(track, getUsername().toInt())
         track.copyPersonalFrom(remoteTrack)
         track.title = remoteTrack.title
@@ -215,6 +259,18 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
     override suspend fun login(username: String, password: String) = login(password)
 
     suspend fun login(token: String) {
+        externalPluginProvider()?.let { ext ->
+            try {
+                if (ext.completeAuth(mapOf("access_token" to token))) {
+                    saveCredentials(ext.trackerName(), "external")
+                } else {
+                    logout()
+                }
+            } catch (_: Throwable) {
+                logout()
+            }
+            return
+        }
         try {
             val oauth = api.createOAuth(token)
             interceptor.setAuth(oauth)
@@ -230,6 +286,9 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
         super.logout()
         trackPreferences.trackToken(this).delete()
         interceptor.setAuth(null)
+        externalPluginProvider()?.let { ext ->
+            externalScope.launch { runCatching { ext.logout() } }
+        }
     }
 
     override suspend fun getMangaMetadata(track: DomainTrack): TrackMangaMetadata {

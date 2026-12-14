@@ -194,7 +194,14 @@ class PluginOverlayController(
             emit(PageOverlayState.Processing)
             return@flow
         }
-        val ctx = withContext(ioDispatcher) { context() }
+        val ctx = try {
+            withContext(ioDispatcher) { context() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "Failed to build page context" }
+            null
+        }
         if (ctx == null) {
             emit(PageOverlayState.Hidden)
             return@flow

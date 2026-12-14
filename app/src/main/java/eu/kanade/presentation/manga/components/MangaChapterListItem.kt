@@ -69,41 +69,12 @@ fun MangaChapterListItem(
     onChapterSwipe: (LibraryPreferences.ChapterSwipeAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // KMK -->
-    val swipeBackground = MaterialTheme.colorScheme.primaryContainer
-    val swipeStart = remember(chapterSwipeStartAction, read, bookmark, downloadStateProvider()) {
-        // KMK <--
-        getSwipeAction(
-            action = chapterSwipeStartAction,
-            read = read,
-            bookmark = bookmark,
-            downloadState = downloadStateProvider(),
-            background = swipeBackground,
-            onSwipe = { onChapterSwipe(chapterSwipeStartAction) },
-        )
-    }
-    // KMK -->
-    val swipeEnd = remember(chapterSwipeEndAction, read, bookmark, downloadStateProvider()) {
-        // KMK <--
-        getSwipeAction(
-            action = chapterSwipeEndAction,
-            read = read,
-            bookmark = bookmark,
-            downloadState = downloadStateProvider(),
-            background = swipeBackground,
-            onSwipe = { onChapterSwipe(chapterSwipeEndAction) },
-        )
-    }
+    val hasSwipeActions = chapterSwipeStartAction != LibraryPreferences.ChapterSwipeAction.Disabled ||
+        chapterSwipeEndAction != LibraryPreferences.ChapterSwipeAction.Disabled
 
-    SwipeableActionsBox(
-        modifier = modifier.clipToBounds(),
-        startActions = listOfNotNull(swipeStart),
-        endActions = listOfNotNull(swipeEnd),
-        swipeThreshold = swipeActionThreshold,
-        backgroundUntilSwipeThreshold = MaterialTheme.colorScheme.surfaceContainerLowest,
-    ) {
+    val rowContent: @Composable () -> Unit = {
         Row(
-            modifier = Modifier
+            modifier = (if (hasSwipeActions) Modifier else modifier)
                 .selectedBackground(selected)
                 .combinedClickable(
                     onClick = onClick,
@@ -119,7 +90,6 @@ fun MangaChapterListItem(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    var textHeight by remember { mutableIntStateOf(0) }
                     if (!read) {
                         Icon(
                             imageVector = Icons.Filled.Circle,
@@ -134,8 +104,7 @@ fun MangaChapterListItem(
                         Icon(
                             imageVector = Icons.Filled.Bookmark,
                             contentDescription = stringResource(MR.strings.action_filter_bookmarked),
-                            modifier = Modifier
-                                .sizeIn(maxHeight = with(LocalDensity.current) { textHeight.toDp() - 2.dp }),
+                            modifier = Modifier.sizeIn(maxHeight = 16.dp),
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -144,7 +113,6 @@ fun MangaChapterListItem(
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { textHeight = it.size.height },
                         color = LocalContentColor.current.copy(alpha = if (read) DISABLED_ALPHA else 1f),
                     )
                 }
@@ -207,6 +175,41 @@ fun MangaChapterListItem(
                 onClick = { onDownloadClick?.invoke(it) },
             )
         }
+    }
+
+    if (hasSwipeActions) {
+        val swipeBackground = MaterialTheme.colorScheme.primaryContainer
+        val downloadState = downloadStateProvider()
+        val swipeStart = remember(chapterSwipeStartAction, read, bookmark, downloadState) {
+            getSwipeAction(
+                action = chapterSwipeStartAction,
+                read = read,
+                bookmark = bookmark,
+                downloadState = downloadState,
+                background = swipeBackground,
+                onSwipe = { onChapterSwipe(chapterSwipeStartAction) },
+            )
+        }
+        val swipeEnd = remember(chapterSwipeEndAction, read, bookmark, downloadState) {
+            getSwipeAction(
+                action = chapterSwipeEndAction,
+                read = read,
+                bookmark = bookmark,
+                downloadState = downloadState,
+                background = swipeBackground,
+                onSwipe = { onChapterSwipe(chapterSwipeEndAction) },
+            )
+        }
+        SwipeableActionsBox(
+            modifier = modifier.clipToBounds(),
+            startActions = listOfNotNull(swipeStart),
+            endActions = listOfNotNull(swipeEnd),
+            swipeThreshold = swipeActionThreshold,
+            backgroundUntilSwipeThreshold = MaterialTheme.colorScheme.surfaceContainerLowest,
+            content = { rowContent() },
+        )
+    } else {
+        rowContent()
     }
 }
 

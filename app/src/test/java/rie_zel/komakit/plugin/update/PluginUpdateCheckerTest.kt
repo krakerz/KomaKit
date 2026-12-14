@@ -67,4 +67,30 @@ class PluginUpdateCheckerTest {
         pickUpdate(release("v0.7.0").copy(draft = true), known, installed(600)) shouldBe null
         pickUpdate(release("v0.7.0").copy(preRelease = true), known, installed(600)) shouldBe null
     }
+
+    @Test
+    fun `tagPrefix release updates bundled plugin`() {
+        val prefixed = KnownPluginRelease(
+            packageName = "rie_zel.komakit.bundled.myanimelist",
+            repository = "krakerz/KomaKit",
+            assetPattern = Regex("^komakit-mal-v.+-release\\.apk$"),
+            tagPrefix = "plugin-mal-v",
+            bundledPluginId = "rie_zel.komakit.bundled.myanimelist",
+            bundledVersionCode = 100L,
+        )
+        val rel = GithubRelease(
+            version = "plugin-mal-v0.2.0",
+            info = "notes",
+            releaseLink = "https://x/r",
+            assets = listOf(GitHubAsset("komakit-mal-v0.2.0-release.apk", "https://x/mal.apk")),
+            draft = false,
+            preRelease = false,
+        )
+        val update = pickUpdate(rel, prefixed, PluginOrigin.Bundled)
+        update?.version shouldBe "0.2.0"
+        update?.versionCode shouldBe 200L
+        update?.packageName shouldBe "rie_zel.komakit.bundled.myanimelist"
+        pickUpdate(rel.copy(version = "plugin-mal-v0.1.0"), prefixed, PluginOrigin.Bundled) shouldBe null
+        pickUpdate(rel.copy(version = "v0.2.0"), prefixed, PluginOrigin.Bundled) shouldBe null
+    }
 }

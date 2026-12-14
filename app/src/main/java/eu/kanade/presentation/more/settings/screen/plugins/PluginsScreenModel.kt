@@ -18,6 +18,7 @@ import logcat.LogPriority
 import rie_zel.komakit.plugin.host.ClearCacheResult
 import rie_zel.komakit.plugin.host.PluginHost
 import rie_zel.komakit.plugin.host.PluginOrigin
+import rie_zel.komakit.plugin.update.PluginReleaseCheck
 import rie_zel.komakit.plugin.update.PluginUpdate
 import rie_zel.komakit.plugin.update.PluginUpdateChecker
 import rie_zel.komakit.plugin.update.PluginUpdateFailure
@@ -42,10 +43,11 @@ class PluginsScreenModel(
 
     // By plugin id. [updateStates] drives the rows; [available] keeps what [installUpdate] needs.
     private val updateStates = MutableStateFlow<Map<String, PluginUpdateUi>>(emptyMap())
+    private val releaseInfo = MutableStateFlow<Map<String, PluginReleaseCheck>>(emptyMap())
     private val available = ConcurrentHashMap<String, PluginUpdate>()
 
     init {
-        combine(host.entries, updateStates) { entries, updates ->
+        combine(host.entries, updateStates, releaseInfo) { entries, updates, releases ->
             entries.map { entry ->
                 val installedCode = (entry.origin as? PluginOrigin.External)?.versionCode
                 val pending = available[entry.id]
@@ -55,7 +57,13 @@ class PluginsScreenModel(
                 } else {
                     updates[entry.id]
                 }
-                entry.toRowUi().copy(update = update)
+                val release = releases[entry.id]
+                entry.toRowUi().copy(
+                    update = update,
+                    changelog = release?.changelog,
+                    changelogVersion = release?.latestVersion,
+                    releaseLink = release?.releaseLink,
+                )
             }.toImmutableList()
         }
             .onEach { rows -> mutableState.update { it.copy(loading = false, plugins = rows) } }
@@ -72,14 +80,18 @@ class PluginsScreenModel(
                 if (current is PluginUpdateUi.Downloading || current is PluginUpdateUi.Checking) return@forEach
                 setUpdate(entry.id, PluginUpdateUi.Checking)
                 launchIO {
-                    val found = try {
-                        checker.check(entry)
+                    val result = try {
+                        checker.checkRelease(entry)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         logcat(LogPriority.WARN, e) { "Update check failed for ${entry.id}" }
                         null
                     }
+                    if (result != null) {
+                        releaseInfo.update { it + (entry.id to result) }
+                    }
+                    val found = result?.update
                     if (found != null) available[entry.id] = found else available.remove(entry.id)
                     setUpdate(entry.id, found?.let { PluginUpdateUi.Available(it.version) })
                 }
@@ -90,7 +102,7 @@ class PluginsScreenModel(
     /** Downloads, verifies and opens the system installer for the update found for plugin [id]. */
     fun installUpdate(id: String) {
         val update = available[id] ?: return
-        val installed = host.entries.value.firstOrNull { it.id == id }?.origin as? PluginOrigin.External ?: return
+        val installed = host.entries.value.firstOrNull { it.id == id }?.origin ?: return
         if (updateStates.value[id] is PluginUpdateUi.Downloading) return
         setUpdate(id, PluginUpdateUi.Downloading(0f))
         screenModelScope.launchIO {
@@ -141,6 +153,10 @@ class PluginsScreenModel(
 
     fun askRevoke(row: PluginRowUi) {
         mutableState.update { it.copy(dialog = PluginsDialog.RevokeTrust(row)) }
+    }
+
+    fun showChangelog(row: PluginRowUi) {
+        mutableState.update { it.copy(dialog = PluginsDialog.Changelog(row)) }
     }
 
     fun confirmRevoke(id: String) {
