@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
@@ -39,6 +40,7 @@ fun ReaderPageActionsDialog(
     onSaveCombined: () -> Unit,
     hasExtraPage: Boolean,
     // SY <--
+    onRetranslate: ((useExtraPage: Boolean) -> Unit)? = null,
 ) {
     var showSetCoverDialog by remember { mutableStateOf(false) }
     // SY -->
@@ -192,6 +194,32 @@ fun ReaderPageActionsDialog(
                             onDismissRequest()
                         },
                     )
+                }
+            }
+            if (onRetranslate != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                ) {
+                    ActionButton(
+                        modifier = Modifier.weight(1f),
+                        title = stringResource(KMR.strings.action_retranslate),
+                        icon = Icons.Outlined.Refresh,
+                        onClick = {
+                            onRetranslate(false)
+                            onDismissRequest()
+                        },
+                    )
+                    if (hasExtraPage) {
+                        ActionButton(
+                            modifier = Modifier.weight(1f),
+                            title = stringResource(KMR.strings.action_retranslate),
+                            icon = Icons.Outlined.Refresh,
+                            onClick = {
+                                onRetranslate(true)
+                                onDismissRequest()
+                            },
+                        )
+                    }
                 }
             }
         }

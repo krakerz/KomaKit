@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.0] — 2026-12-14
+
+### Added
+- Re-translate action in the reader page actions sheet (long-press a page) to retry/re-translate that page
+
+### Fixed
+- Page 1 getting stuck as failed (`Cancelled`) when opening already-downloaded chapters with overlay plugins
+
 ## [0.4.0] — 2026-12-14
 
 ### Added
