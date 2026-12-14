@@ -40,6 +40,7 @@ import eu.kanade.tachiyomi.data.coil.customDecoder
 import eu.kanade.tachiyomi.ui.reader.plugin.OverlayMapper
 import eu.kanade.tachiyomi.ui.reader.plugin.PageOverlayState
 import eu.kanade.tachiyomi.ui.reader.plugin.PluginOverlayView
+import eu.kanade.tachiyomi.ui.reader.plugin.PrefetchProgress
 import eu.kanade.tachiyomi.ui.reader.plugin.RenderBox
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.LandscapeZoomScaleType
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
@@ -202,10 +203,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
         get() = pageView?.let { it !is SubsamplingScaleImageView } == true
 
     /** Shows [state] over the page image; null or Hidden removes the overlay (the view is kept for reuse). */
-    fun setPluginOverlay(state: PageOverlayState?, showBorders: Boolean = true) {
+    fun setPluginOverlay(
+        state: PageOverlayState?,
+        showBorders: Boolean = true,
+        prefetchProgress: PrefetchProgress? = null,
+    ) {
         if (state == null || state is PageOverlayState.Hidden) {
             overlayView?.let {
                 it.setState(PageOverlayState.Hidden)
+                it.prefetchProgress = null
                 it.isVisible = false
             }
             return
@@ -217,6 +223,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
         overlay.isVisible = true
         overlay.showBorders = showBorders
+        overlay.prefetchProgress = prefetchProgress
         overlay.setState(state)
     }
 

@@ -460,8 +460,11 @@ class PagerPageHolder(
             combine(
                 viewer.activity.viewModel.pluginOverlayFor(page),
                 viewer.activity.viewModel.readerPreferences.showPluginOverlayBorders.changes(),
-            ) { state, showBorders -> state to showBorders }
-                .collect { (state, showBorders) -> setPluginOverlay(state, showBorders) }
+                viewer.activity.viewModel.pluginOverlay.prefetchProgress,
+            ) { state, showBorders, prefetchProgress -> Triple(state, showBorders, prefetchProgress) }
+                .collect { (state, showBorders, prefetchProgress) ->
+                    setPluginOverlay(state, showBorders, prefetchProgress)
+                }
         }
     }
 
