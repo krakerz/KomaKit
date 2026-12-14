@@ -41,8 +41,8 @@ android {
     defaultConfig {
         applicationId = "rie_zel.komakit"
 
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.3.0"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getLatestCommitCount()}\"")
         buildConfigField("String", "COMMIT_SHA", "\"${getLatestCommitSha()}\"")
@@ -222,6 +222,7 @@ dependencies {
     implementation(projects.telemetry)
     implementation(projects.pluginApi)
     implementation(projects.pluginHost)
+    implementation(projects.trackerCore)
 
     // Compose
     implementation(libs.androidx.activity.compose)

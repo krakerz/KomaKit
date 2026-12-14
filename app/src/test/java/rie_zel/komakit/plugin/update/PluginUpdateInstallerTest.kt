@@ -42,4 +42,13 @@ class PluginUpdateInstallerTest {
         verifyUpdate("rie_zel.komakit.fukidashi", 700, "abcd", update, installed.copy(signatureSha256 = null)) shouldBe
             PluginUpdateFailure.SignatureMismatch
     }
+
+    @Test
+    fun `bundled plugin update checks against self signature`() {
+        verifyUpdate("rie_zel.komakit.fukidashi", 700, "selfsha", update, PluginOrigin.Bundled, "SELFSHA") shouldBe null
+        verifyUpdate("rie_zel.komakit.fukidashi", 700, "other", update, PluginOrigin.Bundled, "SELFSHA") shouldBe
+            PluginUpdateFailure.SignatureMismatch
+        verifyUpdate("rie_zel.komakit.fukidashi", 700, "selfsha", update, PluginOrigin.Bundled, null) shouldBe
+            PluginUpdateFailure.SignatureMismatch
+    }
 }

@@ -270,12 +270,17 @@
     <string name="plugin_capability_metadata">Entry metadata</string>
     <string name="plugin_capability_settings">Settings</string>
     <string name="plugin_capability_translation">Translation</string>
+    <string name="plugin_capability_reader_render">Reader rendering</string>
+    <string name="plugin_capability_novel_reader">Novel reader</string>
     <string name="plugin_update_available">Update available: %1$s</string>
     <string name="plugin_update_action">Update</string>
     <string name="plugin_update_checking">Checking for updates…</string>
     <string name="plugin_update_failed">Update failed: %1$s</string>
     <string name="plugin_update_bad_signature">The downloaded file is not signed with the installed plugin\'s key</string>
     <string name="plugin_update_rejected">The downloaded file is not a newer version of this plugin</string>
+    <string name="plugin_changelog">Changelog</string>
+    <string name="plugin_changelog_empty">No release notes provided.</string>
+    <string name="plugin_changelog_open_release">View release</string>
     <string name="plugin_overlay_toggle">Plugin overlay</string>
     <string name="pref_show_plugin_overlay_borders">Show plugin overlay borders</string>
     <string name="plugin_box_original">Original</string>

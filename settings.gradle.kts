@@ -51,4 +51,7 @@ include(":plugin-api")
 // Git submodule krakerz/komakit-plugin-api; the Gradle module is its library/ folder
 project(":plugin-api").projectDir = file("plugin-api/library")
 include(":plugin-host")
+include(":tracker-core")
+include(":plugins:mal")
+include(":plugins:anilist")
 include(":telemetry")

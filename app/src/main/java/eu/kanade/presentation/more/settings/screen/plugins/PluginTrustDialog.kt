@@ -165,6 +165,8 @@ private fun capabilityLabel(capability: Capability): String = when (capability) 
     Capability.METADATA -> stringResource(KMR.strings.plugin_capability_metadata)
     Capability.SETTINGS -> stringResource(KMR.strings.plugin_capability_settings)
     Capability.TRANSLATION -> stringResource(KMR.strings.plugin_capability_translation)
+    Capability.READER_RENDER -> stringResource(KMR.strings.plugin_capability_reader_render)
+    Capability.NOVEL_READER -> stringResource(KMR.strings.plugin_capability_novel_reader)
 }
 
 @PreviewLightDark

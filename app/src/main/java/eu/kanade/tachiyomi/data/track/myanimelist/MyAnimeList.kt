@@ -5,21 +5,36 @@ import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
 import eu.kanade.tachiyomi.data.track.DeletableTracker
+import eu.kanade.tachiyomi.data.track.applyTo
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.data.track.myanimelist.dto.MALOAuth
+import eu.kanade.tachiyomi.data.track.toTrackSearch
 import exh.log.xLogW
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
+import rie_zel.komakit.plugin.api.ProvisionalPluginApi
+import rie_zel.komakit.plugin.api.capability.TrackerPlugin
+import rie_zel.komakit.plugin.api.model.ContentType
+import rie_zel.komakit.plugin.api.model.TrackEntryRef
+import rie_zel.komakit.plugin.api.model.TrackProgress
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.injectLazy
 import tachiyomi.domain.track.model.Track as DomainTrack
 
-class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
+@OptIn(ProvisionalPluginApi::class)
+class MyAnimeList(
+    id: Long,
+    private val externalPluginProvider: () -> TrackerPlugin? = { null },
+) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
 
     companion object {
         const val READING = 1L
@@ -39,6 +54,7 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
 
     private val json: Json by injectLazy()
 
+    private val externalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val interceptor by lazy { MyAnimeListInterceptor(this) }
     private val api by lazy { MyAnimeListApi(id, client, interceptor) }
 
@@ -91,6 +107,15 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
             }
         }
 
+        externalPluginProvider()?.let { ext ->
+            val progress = TrackProgress(
+                progress = track.last_chapter_read,
+                status = track.status.toString(),
+                score = track.score,
+            )
+            return ext.updateProgress(track.remote_id.toString(), progress).applyTo(track)
+        }
+
         return api.updateItem(track)
     }
 
@@ -99,6 +124,14 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
     }
 
     override suspend fun bind(track: Track, hasReadChapters: Boolean): Track {
+        externalPluginProvider()?.let { ext ->
+            val ref = TrackEntryRef(
+                mangaId = track.manga_id,
+                title = track.title,
+                contentType = ContentType.MANGA,
+            )
+            return ext.bind(ref, track.remote_id.toString()).applyTo(track)
+        }
         val remoteTrack = api.findListItem(track)
         return if (remoteTrack != null) {
             track.copyPersonalFrom(remoteTrack)
@@ -119,6 +152,9 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
     }
 
     override suspend fun search(query: String): List<TrackSearch> {
+        externalPluginProvider()?.let { ext ->
+            return ext.search(query, ContentType.MANGA).map { it.toTrackSearch(id) }
+        }
         if (query.startsWith(SEARCH_ID_PREFIX)) {
             query.substringAfter(SEARCH_ID_PREFIX).toIntOrNull()?.let { id ->
                 return listOf(api.getMangaDetails(id))
@@ -135,12 +171,29 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
     }
 
     override suspend fun refresh(track: Track): Track {
+        externalPluginProvider()?.let { ext ->
+            return ext.getStatus(track.remote_id.toString())?.applyTo(track) ?: track
+        }
         return api.findListItem(track) ?: add(track)
     }
 
     override suspend fun login(username: String, password: String) = login(password)
 
     suspend fun login(authCode: String) {
+        externalPluginProvider()?.let { ext ->
+            try {
+                if (ext.completeAuth(mapOf("code" to authCode))) {
+                    saveCredentials(ext.trackerName(), "external")
+                } else {
+                    logout()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                logout()
+            }
+            return
+        }
         // KMK -->
         // The verifier stored when the login URL was built, maybe by a process that was killed since.
         val codeVerifierPreference = trackPreferences.trackPkceCodeVerifier(this)
@@ -175,6 +228,9 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker {
         super.logout()
         trackPreferences.trackToken(this).delete()
         interceptor.setAuth(null)
+        externalPluginProvider()?.let { ext ->
+            externalScope.launch { runCatching { ext.logout() } }
+        }
     }
 
     override suspend fun getMangaMetadata(track: DomainTrack): TrackMangaMetadata {

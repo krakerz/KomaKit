@@ -99,6 +99,7 @@ import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.manga.MangaScreenModel
 import eu.kanade.tachiyomi.ui.manga.MergedMangaData
 import eu.kanade.tachiyomi.ui.manga.PagePreviewState
+import eu.kanade.tachiyomi.util.lang.toRelativeString
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import exh.metadata.MetadataUtil
 import exh.source.MERGED_SOURCE_ID
@@ -130,6 +131,7 @@ import tachiyomi.source.local.isLocal
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.math.roundToInt
@@ -595,6 +597,8 @@ private fun MangaScreenSmallImpl(
             indicatorPadding = PaddingValues(top = topPadding),
         ) {
             val layoutDirection = LocalLayoutDirection.current
+            val chapterDateContext = LocalContext.current
+            val chapterUiPreferences = remember { Injekt.get<UiPreferences>() }
             VerticalFastScroller(
                 listState = chapterListState,
                 topContentPadding = topPadding,
@@ -793,6 +797,8 @@ private fun MangaScreenSmallImpl(
                         // SY -->
                         alwaysShowReadingProgress = state.alwaysShowReadingProgress,
                         // SY <--
+                        context = chapterDateContext,
+                        uiPreferences = chapterUiPreferences,
                         onChapterClicked = onChapterClicked,
                         onDownloadChapter = onDownloadChapter,
                         onChapterSelected = onChapterSelected,
@@ -1146,6 +1152,8 @@ private fun MangaScreenLargeImpl(
                     }
                 },
                 endContent = {
+                    val chapterDateContext = LocalContext.current
+                    val chapterUiPreferences = remember { Injekt.get<UiPreferences>() }
                     VerticalFastScroller(
                         listState = chapterListState,
                         topContentPadding = contentPadding.calculateTopPadding(),
@@ -1228,6 +1236,8 @@ private fun MangaScreenLargeImpl(
                                 // SY -->
                                 alwaysShowReadingProgress = state.alwaysShowReadingProgress,
                                 // SY <--
+                                context = chapterDateContext,
+                                uiPreferences = chapterUiPreferences,
                                 onChapterClicked = onChapterClicked,
                                 onDownloadChapter = onDownloadChapter,
                                 onChapterSelected = onChapterSelected,
@@ -1293,11 +1303,17 @@ private fun LazyListScope.sharedChapterItems(
     // SY -->
     alwaysShowReadingProgress: Boolean,
     // SY <--
+    context: android.content.Context,
+    uiPreferences: UiPreferences,
     onChapterClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
 ) {
+    val relativeTime = uiPreferences.relativeTime.get()
+    val dateFormat = UiPreferences.dateFormat(uiPreferences.dateFormat.get())
+    val isEhManga = manga.isEhBasedManga()
+    val zoneId = ZoneId.systemDefault()
     items(
         items = chapters,
         key = { item ->
@@ -1326,18 +1342,25 @@ private fun LazyListScope.sharedChapterItems(
                     } else {
                         item.chapter.name
                     },
-                    date = item.chapter.dateUpload
-                        .takeIf { it > 0L }
-                        ?.let {
-                            // SY -->
-                            if (manga.isEhBasedManga()) {
-                                MetadataUtil.EX_DATE_FORMAT
-                                    .format(ZonedDateTime.ofInstant(Instant.ofEpochMilli(it), ZoneId.systemDefault()))
-                            } else {
-                                relativeDateText(item.chapter.dateUpload)
+                    date = remember(item.chapter.dateUpload, relativeTime, dateFormat, isEhManga) {
+                        item.chapter.dateUpload
+                            .takeIf { it > 0L }
+                            ?.let {
+                                // SY -->
+                                if (isEhManga) {
+                                    MetadataUtil.EX_DATE_FORMAT
+                                        .format(ZonedDateTime.ofInstant(Instant.ofEpochMilli(it), zoneId))
+                                } else {
+                                    LocalDate.ofInstant(Instant.ofEpochMilli(it), zoneId)
+                                        .toRelativeString(
+                                            context = context,
+                                            relative = relativeTime,
+                                            dateFormat = dateFormat,
+                                        )
+                                }
+                                // SY <--
                             }
-                            // SY <--
-                        },
+                    },
                     readProgress = item.chapter.lastPageRead
                         .takeIf {
                             /* SY --> */(!item.chapter.read || alwaysShowReadingProgress)/* SY <-- */ && it > 0L

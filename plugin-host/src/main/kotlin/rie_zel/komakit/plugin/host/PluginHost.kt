@@ -24,6 +24,7 @@ import rie_zel.komakit.plugin.api.PluginException
 import rie_zel.komakit.plugin.api.capability.ReaderActionPlugin
 import rie_zel.komakit.plugin.api.capability.ReaderOverlayPlugin
 import rie_zel.komakit.plugin.api.capability.ReadingSessionHook
+import rie_zel.komakit.plugin.api.capability.TrackerPlugin
 import rie_zel.komakit.plugin.api.capability.TranslationProvider
 import rie_zel.komakit.plugin.api.ipc.PluginErrors
 import rie_zel.komakit.plugin.api.ipc.PluginMethods
@@ -95,6 +96,8 @@ class PluginHost(private val context: Application, preferenceStore: PreferenceSt
 
     fun registerBundled(plugin: BundledPlugin) = registry.registerBundled(plugin)
 
+    fun isBundledActive(id: String): Boolean = registry.isBundledActive(id)
+
     fun setEnabled(id: String, enabled: Boolean) = registry.setEnabled(id, enabled)
 
     fun trust(id: String) = registry.trust(id)
@@ -134,6 +137,9 @@ class PluginHost(private val context: Application, preferenceStore: PreferenceSt
 
     fun translationProviders(contentType: ContentType): Flow<List<PluginHandle<TranslationProvider>>> =
         handles(Capability.TRANSLATION, contentType) { it.translation }
+
+    fun trackerPlugins(contentType: ContentType = ContentType.MANGA): Flow<List<PluginHandle<TrackerPlugin>>> =
+        handles(Capability.TRACKER, contentType) { it.tracker }
 
     /** Fans the event out to the active session hooks, in order per plugin; errors are only logged. */
     fun dispatchSessionEvent(event: ReadingSessionEvent) {
@@ -244,7 +250,16 @@ class PluginHost(private val context: Application, preferenceStore: PreferenceSt
             val current = list.associateBy { it.id }
             for ((id, entry) in current) {
                 if (entry.isActive && previous[id]?.isActive != true && entry.origin is PluginOrigin.Bundled) {
-                    scope.launch { guarded(id, "onEnable") { registry.bundledPlugin(id)?.instance?.onEnable() } }
+                    scope.launch {
+                        val instance = registry.bundledPlugin(id)?.instance ?: return@launch
+                        guarded(id, "onEnable") { instance.onEnable() }
+                        if (Capability.SETTINGS in entry.descriptor.capabilities) {
+                            val settings = instance.capabilities.settings ?: return@launch
+                            guarded(id, "onSettingsChanged") {
+                                settings.onSettingsChanged(settingValues(id, settings.settingsSchema()))
+                            }
+                        }
+                    }
                 }
             }
             for ((id, old) in previous) {

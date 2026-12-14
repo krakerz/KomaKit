@@ -18,10 +18,11 @@ class ReleaseServiceImpl(
     override suspend fun latest(arguments: GetApplicationRelease.Arguments): Release? {
         val release = with(json) {
             networkService.client
-                .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases/latest"))
+                .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases?per_page=15"))
                 .awaitSuccess()
-                .parseAs<GithubRelease>()
-        }
+                .parseAs<List<GithubRelease>>()
+                .firstOrNull { !it.draft && !it.preRelease && !it.version.startsWith(PLUGIN_TAG_PREFIX) }
+        } ?: return null
 
         val downloadLink = getDownloadLink(release = release, isFoss = arguments.isFoss) ?: return null
 
@@ -42,6 +43,7 @@ class ReleaseServiceImpl(
                 .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases"))
                 .awaitSuccess()
                 .parseAs<List<GithubRelease>>()
+                .filterNot { it.version.startsWith(PLUGIN_TAG_PREFIX) }
                 .mapNotNull { release ->
                     val downloadLink = getDownloadLink(release = release, isFoss = arguments.isFoss) ?: return@mapNotNull null
 
@@ -87,6 +89,7 @@ class ReleaseServiceImpl(
 
     companion object {
         private const val FOSS = "foss"
+        private const val PLUGIN_TAG_PREFIX = "plugin-"
         private val BUILD_TYPES = listOf(FOSS, "arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
         /**

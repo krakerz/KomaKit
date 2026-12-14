@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewLightDark
@@ -107,6 +109,7 @@ object SettingsPluginsScreen : SearchableSettings {
             onInstallUpdate = screenModel::installUpdate,
             onClearCache = screenModel::clearCache,
             onClearAllCaches = screenModel::requestClearCaches,
+            onShowChangelog = screenModel::showChangelog,
             onUninstall = screenModel::uninstall,
         )
 
@@ -133,6 +136,12 @@ object SettingsPluginsScreen : SearchableSettings {
                     onDismiss = screenModel::dismissDialog,
                 )
             }
+            is PluginsDialog.Changelog -> {
+                PluginChangelogDialog(
+                    row = dialog.row,
+                    onDismiss = screenModel::dismissDialog,
+                )
+            }
         }
     }
 }
@@ -148,6 +157,7 @@ internal fun SettingsPluginsContent(
     onInstallUpdate: (String) -> Unit = {},
     onClearCache: (String) -> Unit = {},
     onClearAllCaches: () -> Unit = {},
+    onShowChangelog: (PluginRowUi) -> Unit = {},
     onUninstall: (String) -> Unit = {},
 ) {
     val hasActivePlugin = state.plugins.any { it.isActive }
@@ -218,6 +228,7 @@ internal fun SettingsPluginsContent(
                             onAskRevoke = { onAskRevoke(row) },
                             onInstallUpdate = { onInstallUpdate(row.id) },
                             onClearCache = { onClearCache(row.id) },
+                            onShowChangelog = { onShowChangelog(row) },
                             onUninstall = { row.packageName?.let(onUninstall) },
                         )
                         HorizontalDivider()
@@ -236,6 +247,7 @@ private fun PluginListItem(
     onAskRevoke: () -> Unit,
     onInstallUpdate: () -> Unit,
     onClearCache: () -> Unit,
+    onShowChangelog: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -328,6 +340,20 @@ private fun PluginListItem(
             }
         }
 
+        if (row.changelog != null || row.releaseLink != null) {
+            IconButton(
+                onClick = onShowChangelog,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Description,
+                    contentDescription = stringResource(KMR.strings.plugin_changelog),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         if (row.hasSettings) {
             Icon(
                 imageVector = Icons.Outlined.Settings,
@@ -380,6 +406,8 @@ private fun PluginListItem(
                     }
                 }
             }
+        } else {
+            Spacer(modifier = Modifier.size(48.dp))
         }
 
         Spacer(modifier = Modifier.width(MaterialTheme.padding.extraSmall))
@@ -479,6 +507,54 @@ private fun OriginChip(text: String) {
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
+}
+
+@Composable
+private fun PluginChangelogDialog(
+    row: PluginRowUi,
+    onDismiss: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    val version = row.changelogVersion?.takeIf { it.isNotBlank() } ?: row.version
+    val body = row.changelog?.takeIf { it.isNotBlank() }
+        ?: stringResource(KMR.strings.plugin_changelog_empty)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "${row.name} · v$version",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_close))
+            }
+        },
+        dismissButton = row.releaseLink?.takeIf { it.isNotBlank() }?.let { url ->
+            {
+                TextButton(
+                    onClick = {
+                        uriHandler.openUri(url)
+                        onDismiss()
+                    },
+                ) {
+                    Text(text = stringResource(KMR.strings.plugin_changelog_open_release))
+                }
+            }
+        },
+    )
 }
 
 @PreviewLightDark

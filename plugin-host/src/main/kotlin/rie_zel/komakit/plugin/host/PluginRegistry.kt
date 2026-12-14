@@ -49,8 +49,13 @@ class PluginRegistry(
     }
 
     val entries: StateFlow<List<PluginEntry>> = combine(bundled, candidates, crashed, persisted) { bundledPlugins, scanned, crashedIds, state ->
-        val bundledEntries = bundledPlugins.values.map { it.toEntry(state) }
         val externalEntries = scanned.map { it.toEntry(state, crashedIds) }
+        val shadowedIds = externalEntries
+            .filter { it.trust == TrustState.TRUSTED && it.status == PluginStatus.Ready }
+            .mapTo(HashSet()) { it.id }
+        val bundledEntries = bundledPlugins.values
+            .filterNot { it.descriptor.id in shadowedIds }
+            .map { it.toEntry(state) }
         bundledEntries.sortedBy { it.descriptor.name.lowercase() } +
             externalEntries.sortedBy { it.descriptor.name.lowercase() }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -73,6 +78,24 @@ class PluginRegistry(
     }
 
     fun bundledPlugin(id: String): BundledPlugin? = bundled.value[id]
+
+    fun isBundledActive(id: String): Boolean {
+        val plugin = bundled.value[id] ?: return false
+        val state = PersistedState(
+            enabled = stateStore.enabledIds.value,
+            disabled = stateStore.disabledIds.value,
+            trusted = stateStore.trustedKeys.value,
+        )
+        if (!isEnabled(plugin.descriptor, state)) return false
+        val crashedIds = crashed.value
+        val isShadowed = candidates.value.any { candidate ->
+            candidate.packageName == id &&
+                candidate.toEntry(state, crashedIds).let {
+                    it.trust == TrustState.TRUSTED && it.status == PluginStatus.Ready
+                }
+        }
+        return !isShadowed
+    }
 
     fun entry(id: String): PluginEntry? = entries.value.firstOrNull { it.id == id }
 
