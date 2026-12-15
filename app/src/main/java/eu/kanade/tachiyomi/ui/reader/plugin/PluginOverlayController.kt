@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -147,7 +148,7 @@ class PluginOverlayController(
             return
         }
         lateinit var launched: Job
-        launched = scope.launch(ioDispatcher) {
+        launched = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             try {
                 val work = enabledHandles.flatMap { handle ->
                     pages.mapNotNull { page ->
@@ -195,6 +196,7 @@ class PluginOverlayController(
             }
         }
         chapterPrefetchJob = launched
+        launched.start()
     }
 
     private suspend fun ensurePageStream(page: ReaderPage): Boolean {
@@ -390,19 +392,16 @@ class PluginOverlayController(
         ctx: PageContext,
         image: PageImage,
     ): OverlayResult {
-        var attempt = 0
-        while (true) {
+        for (delayMs in CANCELLED_RETRY_DELAYS_MS) {
             try {
                 return gate.permits.withPermit { handle.api.processPage(ctx, image) }
             } catch (e: PluginException.Remote) {
-                if (e.code == PluginErrors.CANCELLED && attempt == 0) {
-                    attempt++
-                    logcat(LogPriority.DEBUG) { "Plugin ${handle.id} cancelled page ${ctx.pageKey}; retrying once" }
-                    continue
-                }
-                throw e
+                if (e.code != PluginErrors.CANCELLED) throw e
+                logcat(LogPriority.DEBUG) { "Plugin ${handle.id} cancelled page ${ctx.pageKey}; retrying in ${delayMs}ms" }
+                delay(delayMs)
             }
         }
+        return gate.permits.withPermit { handle.api.processPage(ctx, image) }
     }
 
     private fun toDone(pluginId: String, key: OverlayPageKey, ctx: PageContext, result: OverlayResult): Cached.Done {
@@ -458,6 +457,7 @@ class PluginOverlayController(
         const val PERMITS = 2
         const val CHAPTER_PREFETCH_CONCURRENCY = 2
         const val STOP_TIMEOUT_MS = 5_000L
+        val CANCELLED_RETRY_DELAYS_MS = longArrayOf(50L, 150L, 300L)
     }
 }
 
