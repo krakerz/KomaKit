@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.1] — 2026-12-15
+
+### Fixed
+- Reader crash (`UninitializedPropertyAccessException`) when chapter overlay prefetch finished before job assignment
+- Reader overlay pages failing with a red error dot (`Cancelled`) when resuming partial progress or advancing to Page 1 of the next chapter
+
 ## [0.5.0] — 2026-12-14
 
 ### Added

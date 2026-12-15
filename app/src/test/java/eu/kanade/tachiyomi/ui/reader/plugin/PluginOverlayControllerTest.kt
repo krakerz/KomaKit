@@ -264,6 +264,24 @@ class PluginOverlayControllerTest {
         flow1.value.shouldBeInstanceOf<PageOverlayState.Ready>()
     }
 
+    @Test
+    fun `prefetchChapter with already-cached pages does not crash on launched lateinit`() = runTest {
+        val plugin = FakePlugin()
+        val controller = PluginOverlayController(
+            handlesFor = { flowOf(listOf(handle(plugin))) },
+            scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            decode = { _, _ -> null },
+            isChapterPrefetchEnabled = { true },
+        )
+        val p0 = page(0)
+        settle(controller.overlay(p0) { context(0) })
+
+        controller.prefetchChapter(chapterId = 10, pages = listOf(p0)) { context(it.index) }
+        advanceUntilIdle()
+        controller.prefetchProgress.value shouldBe null
+    }
+
     private companion object {
         const val STOP_TIMEOUT_MS = 5_000L
 
