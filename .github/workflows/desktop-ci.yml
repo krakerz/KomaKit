@@ -1,0 +1,209 @@
+name: Desktop CI
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'desktop-core/**'
+      - 'desktop-gtk/**'
+      - 'scripts/build-desktop.sh'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+      - '.github/workflows/desktop-ci.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'desktop-core/**'
+      - 'desktop-gtk/**'
+      - 'scripts/build-desktop.sh'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+      - '.github/workflows/desktop-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-linux:
+    name: Desktop (Linux x86_64)
+    # Pinned image, 2026-12-21; ships GTK 4.14 + Libadwaita 1.5 matching Cargo.toml.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+
+      - name: Restore Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Install GTK4 and Libadwaita dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            pkg-config
+
+      - name: Set up Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test and stage JVM sidecar
+        run: ./gradlew :desktop-core:test :desktop-core:installDist
+
+      - name: Format, lint, test, and build desktop-gtk
+        working-directory: desktop-gtk
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -q -- -D warnings
+          cargo test
+          cargo build --release
+
+      - name: Package early preview tarball
+        run: |
+          mkdir -p dist/komakit-desktop
+          cp desktop-gtk/target/release/komakit-gtk dist/komakit-desktop/
+          cp -r desktop-core/build/install/desktop-core dist/komakit-desktop/desktop-core-sidecar
+          tar -C dist -czf komakit-desktop-linux-x86_64.tar.gz komakit-desktop
+          ls -lh komakit-desktop-linux-x86_64.tar.gz
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: komakit-desktop-linux-x86_64
+          path: komakit-desktop-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Save Gradle cache
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
+
+  desktop-windows:
+    name: Desktop (Windows x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+
+      - name: Restore Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Test and stage JVM sidecar
+        shell: pwsh
+        run: .\gradlew.bat :desktop-core:test :desktop-core:installDist
+
+      - name: Set up MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-ntldd
+
+      - name: Point cargo's home at the cache
+        shell: pwsh
+        run: '"CARGO_HOME=$env:RUNNER_TEMP\cargo-home" >> $env:GITHUB_ENV'
+
+      - name: Set up Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-windows
+          cmd-format: msys2 -c "{0}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build desktop-gtk
+        shell: msys2 {0}
+        working-directory: desktop-gtk
+        run: |
+          cargo test
+          cargo build --release
+
+      - name: Bundle runtime DLLs and sidecar
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          out="dist/komakit-desktop"
+          rm -rf dist && mkdir -p "$out/share/glib-2.0" "$out/share/icons"
+          cp desktop-gtk/target/release/komakit-gtk.exe "$out/"
+          cp -r desktop-core/build/install/desktop-core "$out/desktop-core-sidecar"
+          # Collect UCRT64 runtime DLLs needed by komakit-gtk.exe.
+          ntldd -R "$out/komakit-gtk.exe" \
+            | awk '/=>/ {print $3}' \
+            | grep -i '^/ucrt64/bin/' \
+            | sort -u \
+            | while read -r dll; do cp -u "$dll" "$out/"; done || true
+          cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
+          cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
+
+      - name: Archive Windows preview zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/komakit-desktop -DestinationPath komakit-desktop-windows-x86_64.zip -Force
+          Get-Item komakit-desktop-windows-x86_64.zip | Select-Object Name, Length
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: komakit-desktop-windows-x86_64
+          path: komakit-desktop-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Save Gradle cache
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}

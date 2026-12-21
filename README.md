@@ -48,6 +48,7 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 |---|---|---|
 | **Plugin API & template** | [krakerz/komakit-plugin-api](https://github.com/krakerz/komakit-plugin-api) | Available |
 | **Fukidashi live-translation plugin** | [krakerz/Fukidashi-Server](https://github.com/krakerz/Fukidashi-Server) | Available (OCR + live translation + server-typeset overlays) |
+| **KomaKit Desktop** | This repo (`desktop-core/`, `desktop-gtk/`) | Early preview (Linux GTK4/Libadwaita + JVM sidecar; not yet released) |
 | **Novel reading support** | Planned (Phase 2) | Planned |
 
 ## Dependencies
@@ -114,10 +115,27 @@ Some tracker logins (Kitsu works out of the box), Discord status, and Google Dri
 <details>
 <summary>GitHub Actions release & signing secrets</summary>
 
-GitHub Actions drafts a release from `CHANGELOG.md` on every push to `main` (`.github/workflows/`). Pull requests run the full build once, and the release workflow reuses that artifact when the merged tree matches.
+GitHub Actions drafts an Android release from `CHANGELOG.md` on every push to `main` (`.github/workflows/build.yml`). Pull requests run the full build once, and the release workflow reuses that artifact when the merged tree matches. Desktop changes run separately in `.github/workflows/desktop-ci.yml` (Linux x86_64 and Windows x86_64 preview builds).
 
 - **Required secrets (signing):** `SIGNING_KEY` (base64 keystore), `ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`. Without them the release job fails instead of drafting an unsigned APK.
 - **Optional secrets:** `GOOGLE_CLIENT_SECRETS_JSON` (written to `client_secrets.json`) and app keys `KOMAKIT_MAL_CLIENT_ID`, `KOMAKIT_ANILIST_CLIENT_ID`, `KOMAKIT_SHIKIMORI_CLIENT_ID`, `KOMAKIT_SHIKIMORI_CLIENT_SECRET`, `KOMAKIT_BANGUMI_CLIENT_ID`, `KOMAKIT_BANGUMI_CLIENT_SECRET`, `KOMAKIT_DISCORD_APP_ID`. Unset keys are left blank.
+
+</details>
+
+### Desktop app (early preview)
+
+<details>
+<summary>Build and run KomaKit Desktop from source</summary>
+
+The desktop frontend (`desktop-gtk/`, native Rust GTK4/Libadwaita over the crash-isolated `desktop-core/` JVM sidecar) is still in **early development** and does not have published releases yet.
+
+Requires Rust (2024 edition), GTK **4.14+**, Libadwaita **1.5+**, `pkg-config`, and JDK **21–25**:
+
+```bash
+./scripts/build-desktop.sh --release --run
+```
+
+Run `./scripts/build-desktop.sh --test` to run `:desktop-core:test`, `cargo fmt --check`, `cargo clippy`, and `cargo test`.
 
 </details>
 
