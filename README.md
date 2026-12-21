@@ -115,7 +115,7 @@ Some tracker logins (Kitsu works out of the box), Discord status, and Google Dri
 <details>
 <summary>GitHub Actions release & signing secrets</summary>
 
-GitHub Actions drafts an Android release from `CHANGELOG.md` on every push to `main` (`.github/workflows/build.yml`). Pull requests run the full build once, and the release workflow reuses that artifact when the merged tree matches. Desktop changes run separately in `.github/workflows/desktop-ci.yml` (test, lint, release build, and preview tarball artifact).
+GitHub Actions drafts an Android release from `CHANGELOG.md` on every push to `main` (`.github/workflows/build.yml`). Pull requests run the full build once, and the release workflow reuses that artifact when the merged tree matches. Desktop changes run separately in `.github/workflows/desktop-ci.yml` (Linux x86_64 and Windows x86_64 preview builds).
 
 - **Required secrets (signing):** `SIGNING_KEY` (base64 keystore), `ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`. Without them the release job fails instead of drafting an unsigned APK.
 - **Optional secrets:** `GOOGLE_CLIENT_SECRETS_JSON` (written to `client_secrets.json`) and app keys `KOMAKIT_MAL_CLIENT_ID`, `KOMAKIT_ANILIST_CLIENT_ID`, `KOMAKIT_SHIKIMORI_CLIENT_ID`, `KOMAKIT_SHIKIMORI_CLIENT_SECRET`, `KOMAKIT_BANGUMI_CLIENT_ID`, `KOMAKIT_BANGUMI_CLIENT_SECRET`, `KOMAKIT_DISCORD_APP_ID`. Unset keys are left blank.

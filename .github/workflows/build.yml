@@ -194,8 +194,8 @@ jobs:
   # nothing, so refresh it here, but only if the Gradle key is missing
   # (Gradle files or the version catalog changed). Not needed by release.
   warm-cache:
-    needs: find-build
-    if: needs.find-build.outputs.run-id != ''
+    needs: [find-build, release]
+    if: ${{ !cancelled() && needs.find-build.outputs.run-id != '' && needs.release.result == 'success' }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-build.yml

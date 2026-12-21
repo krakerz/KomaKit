@@ -40,7 +40,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           lookup-only: true
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
 
   android:
     name: Android
@@ -74,7 +74,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
           restore-keys: gradle-${{ runner.os }}-
 
       - name: Write client_secrets.json
@@ -149,4 +149,4 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
