@@ -42,7 +42,7 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v5
         with:
-          java-version-file: .github/.java-version
+          java-version: '25'
           distribution: temurin
 
       - name: Restore Gradle
@@ -118,7 +118,7 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v5
         with:
-          java-version-file: .github/.java-version
+          java-version: '25'
           distribution: temurin
 
       - name: Restore Gradle
