@@ -3,7 +3,7 @@ name: Build
 on:
   push:
     branches: [ main ]
-    paths-ignore: [ README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore, '.github/readme-images/**', 'plugins/**' ]
+    paths-ignore: [ README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore, '.github/readme-images/**', 'plugins/**', 'desktop-core/**', 'desktop-gtk/**', 'scripts/build-desktop.sh', '.github/workflows/desktop-ci.yml' ]
   workflow_dispatch:
 
 permissions:

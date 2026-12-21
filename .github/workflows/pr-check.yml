@@ -3,7 +3,7 @@ name: PR check
 on:
   pull_request:
     branches: [ main ]
-    paths-ignore: [ README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore, '.github/readme-images/**', 'plugins/**' ]
+    paths-ignore: [ README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore, '.github/readme-images/**', 'plugins/**', 'desktop-core/**', 'desktop-gtk/**', 'scripts/build-desktop.sh', '.github/workflows/desktop-ci.yml' ]
 
 concurrency:
   group: pr-check-${{ github.event.pull_request.number }}
