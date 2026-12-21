@@ -1,0 +1,10 @@
+pub mod browse;
+pub mod details;
+pub mod downloads;
+pub mod global_search;
+pub mod history;
+pub mod library;
+pub mod reader;
+pub mod settings;
+pub mod stats;
+pub mod updates;

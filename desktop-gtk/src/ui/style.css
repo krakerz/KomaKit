@@ -1,0 +1,57 @@
+.manga-card-btn {
+    padding: 4px;
+    border-radius: 10px;
+    background: transparent;
+}
+
+.manga-card-btn:hover {
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+.manga-card {
+    padding: 4px;
+}
+
+.manga-cover-frame {
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.08);
+    min-width: 156px;
+    min-height: 212px;
+}
+
+.manga-cover {
+    border-radius: 8px;
+    min-width: 156px;
+    min-height: 212px;
+}
+
+.reader-canvas {
+    background-color: #111114;
+}
+
+.reader-overlay-bar {
+    background-color: alpha(#111114, 0.88);
+    border-radius: 10px;
+    padding: 6px 12px;
+}
+
+.genre-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background-color: alpha(@accent_color, 0.16);
+    color: @accent_color;
+    font-size: 0.82em;
+    font-weight: 500;
+}
+
+.status-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.08);
+    font-size: 0.82em;
+}
+
+.right-pane {
+    border-left: 1px solid alpha(@window_fg_color, 0.12);
+    background-color: @window_bg_color;
+}
