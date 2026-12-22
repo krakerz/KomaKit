@@ -207,3 +207,72 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: ${{ steps.gradle.outputs.cache-primary-key }}
+
+  release:
+    name: Draft Desktop release
+    needs: [desktop-linux, desktop-windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve desktop version
+        id: version
+        run: |
+          VERSION=$(grep -m1 '^version = ' desktop-gtk/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          test -n "$VERSION"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=desktop-v${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the desktop version isn't released yet
+        id: gate
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "::notice::${{ steps.version.outputs.tag }} already released; bump desktop-gtk/Cargo.toml to publish a new one"
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download Linux artifact
+        if: steps.gate.outputs.released == 'false'
+        uses: actions/download-artifact@v8
+        with:
+          name: komakit-desktop-linux-x86_64
+          path: release
+
+      - name: Download Windows artifact
+        if: steps.gate.outputs.released == 'false'
+        uses: actions/download-artifact@v8
+        with:
+          name: komakit-desktop-windows-x86_64
+          path: release
+
+      - name: Write release notes
+        if: steps.gate.outputs.released == 'false'
+        run: |
+          cat <<'EOF' > release-notes.md
+          Early preview build of KomaKit Desktop (`desktop-gtk/` + `desktop-core/` JVM sidecar).
+
+          - Linux x86_64: `komakit-desktop-linux-x86_64.tar.gz`
+          - Windows x86_64: `komakit-desktop-windows-x86_64.zip`
+          EOF
+
+      - name: Draft release
+        if: steps.gate.outputs.released == 'false'
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          prerelease: true
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: KomaKit Desktop ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          files: |
+            release/komakit-desktop-linux-x86_64.tar.gz
+            release/komakit-desktop-windows-x86_64.zip
