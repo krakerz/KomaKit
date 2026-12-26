@@ -1,15 +1,21 @@
 //! Browse, Installed Extensions, and Extension Repos views.
 
-use crate::app::{AppCtx, RefreshSlot, build_manga_card, plural, spawn_bg};
-use crate::model::{RepoExtensionEntry, SavedPlugin, SourceFilter, SourceInfo};
+use crate::app::{AppCtx, RefreshSlot, SourceLine, build_manga_card, plural, spawn_bg};
+use crate::model::{
+    ExtensionInfo, LOCAL_PACKAGE, RepoExtensionEntry, SavedPlugin, SourceFilter, SourceInfo,
+};
 use crate::repos::fetch_repo;
+use crate::sidecar::challenge_of;
 use crate::store::{add_or_update_repo, remove_repo};
+use crate::ui::browser_session;
+use crate::ui::cover_grid::cover_grid;
+use crate::ui::{adult_pill, open_folder, wrap_row};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub struct BrowseView {
     pub widget: gtk4::Box,
@@ -17,6 +23,34 @@ pub struct BrowseView {
 }
 
 /// Source browse view with Popular, Latest, Search, pagination, and Global Search.
+/// Cuts off a long selected item so the dropdown can shrink; the popup list keeps full names.
+fn ellipsize_selected(dropdown: &gtk4::DropDown) {
+    let factory = gtk4::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk4::ListItem>() {
+            let label = gtk4::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .width_chars(3)
+                .build();
+            item.set_child(Some(&label));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
+            return;
+        };
+        if let Some(label) = item.child().and_downcast::<gtk4::Label>()
+            && let Some(text) = item.item().and_downcast::<gtk4::StringObject>()
+        {
+            label.set_label(&text.string());
+            label.set_tooltip_text(Some(&text.string()));
+        }
+    });
+    dropdown.set_list_factory(dropdown.factory().as_ref());
+    dropdown.set_factory(Some(&factory));
+}
+
 pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     root.set_vexpand(true);
@@ -27,11 +61,22 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     toolbar.set_margin_top(12);
     toolbar.set_margin_bottom(8);
 
-    let row1 = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let row1 = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let source_dd = gtk4::DropDown::new(Some(gtk4::StringList::new(&[])), gtk4::Expression::NONE);
     source_dd.set_hexpand(true);
     source_dd.set_enable_search(true);
+    // Without an expression the search field is shown but filters nothing.
+    source_dd.set_expression(Some(gtk4::PropertyExpression::new(
+        gtk4::StringObject::static_type(),
+        gtk4::Expression::NONE,
+        "string",
+    )));
+    source_dd.set_search_match_mode(gtk4::StringFilterMatchMode::Substring);
+    ellipsize_selected(&source_dd);
     row1.append(&source_dd);
+    let source_adult = adult_pill();
+    source_adult.set_visible(false);
+    row1.append(&source_adult);
 
     let mode_dd = gtk4::DropDown::new(
         Some(gtk4::StringList::new(&["Popular", "Latest"])),
@@ -40,23 +85,30 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     row1.append(&mode_dd);
 
     let refresh_btn = gtk4::Button::builder()
-        .icon_name("view-refresh-symbolic")
+        .icon_name("kk-refresh-symbolic")
         .tooltip_text("Refresh source")
         .build();
     row1.append(&refresh_btn);
 
     let src_settings_btn = gtk4::Button::builder()
-        .icon_name("emblem-system-symbolic")
+        .icon_name("kk-settings-symbolic")
         .tooltip_text("Source settings")
         .sensitive(false)
         .build();
     row1.append(&src_settings_btn);
+
+    let site_btn = gtk4::Button::builder()
+        .icon_name("kk-open-site-symbolic")
+        .tooltip_text("Open site in browser")
+        .sensitive(false)
+        .build();
+    row1.append(&site_btn);
     toolbar.append(&row1);
 
-    let row2 = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let row2 = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let search = gtk4::SearchEntry::new();
     search.set_placeholder_text(Some("Search source…"));
-    search.set_width_chars(8);
+    search.set_width_chars(4);
     search.set_hexpand(true);
     row2.append(&search);
 
@@ -87,32 +139,17 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     spinner.set_margin_bottom(4);
     root.append(&spinner);
 
-    let scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-    let flow = gtk4::FlowBox::new();
-    flow.set_selection_mode(gtk4::SelectionMode::None);
-    flow.set_homogeneous(false);
-    flow.set_activate_on_single_click(false);
-    flow.set_row_spacing(12);
-    flow.set_column_spacing(12);
-    flow.set_margin_start(16);
-    flow.set_margin_end(16);
-    flow.set_margin_bottom(12);
-    flow.set_halign(gtk4::Align::Start);
-    flow.set_valign(gtk4::Align::Start);
-    flow.set_min_children_per_line(1);
-    flow.set_max_children_per_line(12);
-    scroll.set_child(Some(&flow));
+    let (scroll, grid) = cover_grid();
 
     let empty = adw::StatusPage::builder()
-        .icon_name("system-search-symbolic")
+        .icon_name("kk-search-symbolic")
         .title("No source loaded")
         .description(
             "Open Extensions to load an installed APK, or Repos to add a Mihon repository.",
         )
         .vexpand(true)
+        .margin_start(12)
+        .margin_end(12)
         .build();
 
     let stack = gtk4::Stack::new();
@@ -141,6 +178,9 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     let filters_rc: Rc<RefCell<Vec<SourceFilter>>> = Rc::new(RefCell::new(Vec::new()));
     let active_filters_rc = Rc::new(Cell::new(false));
     let page_rc = Rc::new(Cell::new(1_i32));
+    // Number of the latest page request, and what the grid shows: the query and its page.
+    let request_rc = Rc::new(Cell::new(0_u64));
+    let shown_rc = Rc::new(RefCell::new((String::new(), 1_i32)));
     let has_next_rc = Rc::new(Cell::new(false));
     let updating_sources = Rc::new(Cell::new(false));
 
@@ -149,15 +189,27 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         let source_dd = source_dd.clone();
         let filters_btn = filters_btn.clone();
         let src_settings_btn = src_settings_btn.clone();
+        let site_btn = site_btn.clone();
+        let ctx_c = ctx.clone();
         Rc::new(move || {
             let list = sources_rc.borrow();
             let sel = source_dd.selected() as usize;
             let current = list.get(sel);
             filters_btn.set_sensitive(current.is_some());
             src_settings_btn.set_sensitive(current.is_some_and(|(_, s)| s.is_configurable));
+            site_btn.set_sensitive(current.is_some_and(|(_, s)| s.home_url.is_some()));
+            source_adult.set_visible(current.is_some_and(|(pkg, _)| {
+                ctx_c
+                    .extensions
+                    .borrow()
+                    .iter()
+                    .any(|ext| ext.package_name == *pkg && ext.is_nsfw)
+            }));
         })
     };
 
+    type WeakPageLoader = Weak<dyn Fn(i32)>;
+    let load_page_self: Rc<RefCell<Option<WeakPageLoader>>> = Rc::new(RefCell::new(None));
     let load_page: Rc<dyn Fn(i32)> = {
         let ctx_c = ctx.clone();
         let sources_rc = Rc::clone(&sources_rc);
@@ -166,7 +218,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         let source_dd = source_dd.clone();
         let mode_dd = mode_dd.clone();
         let search = search.clone();
-        let flow = flow.clone();
+        let grid = grid.clone();
         let stack = stack.clone();
         let empty = empty.clone();
         let spinner = spinner.clone();
@@ -175,15 +227,18 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         let page_lbl = page_lbl.clone();
         let prev_btn = prev_btn.clone();
         let next_btn = next_btn.clone();
+        let load_page_self = Rc::clone(&load_page_self);
 
         Rc::new(move |target_page: i32| {
             let list = sources_rc.borrow();
             let sel = source_dd.selected() as usize;
             let Some((pkg, src)) = list.get(sel).cloned() else {
+                empty.set_icon_name(Some("kk-search-symbolic"));
                 empty.set_title("No source loaded");
                 empty.set_description(Some(
                     "Open Extensions to load an installed APK, or Repos to add a Mihon repository.",
                 ));
+                empty.set_child(gtk4::Widget::NONE);
                 stack.set_visible_child_name("empty");
                 prev_btn.set_sensitive(false);
                 next_btn.set_sensitive(false);
@@ -201,9 +256,12 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             let sidecar = ctx_c.sidecar_client();
             let pkg_c = pkg.clone();
             let src_id = src.id.clone();
+            let src_home_url = src.home_url.clone();
 
             spinner.set_visible(true);
             spinner.start();
+            let request = request_rc.get() + 1;
+            request_rc.set(request);
             page_rc.set(target_page.max(1));
             page_lbl.set_text(&format!("Page {}", page_rc.get()));
             prev_btn.set_sensitive(page_rc.get() > 1);
@@ -211,13 +269,27 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             ctx_c.set_status(&format!("Loading {}…", src.name));
 
             let ctx_done = ctx_c.clone();
-            let flow_c = flow.clone();
+            let grid_c = grid.clone();
             let stack_c = stack.clone();
             let empty_c = empty.clone();
             let spinner_c = spinner.clone();
             let has_next_c = Rc::clone(&has_next_rc);
             let next_btn_c = next_btn.clone();
             let page_num = page_rc.get();
+            let request_c = Rc::clone(&request_rc);
+            let page_c = Rc::clone(&page_rc);
+            let shown_c = Rc::clone(&shown_rc);
+            let query_key = format!("{pkg}\n{}\n{is_latest}\n{use_filters}\n{q}", src.id);
+            let page_lbl_c = page_lbl.clone();
+            let prev_btn_c = prev_btn.clone();
+            let listing_local = pkg == LOCAL_PACKAGE && q.is_empty() && filter_snapshot.is_none();
+            let lp_self_c = Rc::clone(&load_page_self);
+            let sources_check = Rc::clone(&sources_rc);
+            let source_dd_check = source_dd.clone();
+            let mode_dd_check = mode_dd.clone();
+            let search_check = search.clone();
+            let active_filters_check = Rc::clone(&active_filters_rc);
+            let filters_check = Rc::clone(&filters_rc);
             spawn_bg(
                 move || {
                     if !q.is_empty() || filter_snapshot.is_some() {
@@ -235,44 +307,166 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                     }
                 },
                 move |res| {
+                    // A newer request owns the grid, the spinner and the page buttons.
+                    if request_c.get() != request {
+                        return;
+                    }
                     spinner_c.stop();
                     spinner_c.set_visible(false);
                     match res {
                         Ok(mp) => {
+                            shown_c.replace((query_key, page_num));
                             has_next_c.set(mp.has_next_page);
                             next_btn_c.set_sensitive(mp.has_next_page);
-                            while let Some(c) = flow_c.first_child() {
-                                flow_c.remove(&c);
+                            while let Some(c) = grid_c.first_child() {
+                                grid_c.remove(&c);
                             }
                             if mp.mangas.is_empty() {
-                                empty_c.set_title("No results found");
-                                empty_c.set_description(Some(
-                                    "Try a different search term, mode, or source.",
-                                ));
+                                empty_c.set_icon_name(Some("kk-search-symbolic"));
+                                empty_c.set_child(gtk4::Widget::NONE);
+                                if listing_local && page_num == 1 {
+                                    empty_c.set_title("No local titles yet");
+                                    empty_c.set_description(Some(
+                                        "Put your files in the local source folder as \
+                                         Title / Chapter folder or .cbz / images. \
+                                         Settings shows and changes the folder.",
+                                    ));
+                                } else {
+                                    empty_c.set_title("No results found");
+                                    empty_c.set_description(Some(
+                                        "Try a different search term, mode, or source.",
+                                    ));
+                                }
                                 stack_c.set_visible_child_name("empty");
                             } else {
                                 stack_c.set_visible_child_name("grid");
                                 for m in &mp.mangas {
-                                    let card = build_manga_card(&ctx_done, m);
-                                    let cell = gtk4::FlowBoxChild::new();
-                                    cell.set_halign(gtk4::Align::Start);
-                                    cell.set_valign(gtk4::Align::Start);
-                                    cell.set_child(Some(&card));
-                                    flow_c.insert(&cell, -1);
+                                    grid_c.append(&build_manga_card(
+                                        &ctx_done,
+                                        m,
+                                        SourceLine::Hidden,
+                                    ));
                                 }
                             }
                             ctx_done
                                 .set_status(&format!("Loaded {}", plural(mp.mangas.len(), "item")));
                         }
                         Err(err) => {
+                            let same_listing = {
+                                let expected = query_key.clone();
+                                Rc::new(move || {
+                                    let list = sources_check.borrow();
+                                    let Some((cur_pkg, cur_src)) =
+                                        list.get(source_dd_check.selected() as usize)
+                                    else {
+                                        return false;
+                                    };
+                                    let cur_q = search_check.text().trim().to_owned();
+                                    let cur_latest = mode_dd_check.selected() == 1;
+                                    let cur_filters = active_filters_check.get()
+                                        && !filters_check.borrow().is_empty();
+                                    format!(
+                                        "{cur_pkg}\n{}\n{cur_latest}\n{cur_filters}\n{cur_q}",
+                                        cur_src.id
+                                    ) == expected
+                                })
+                            };
+
+                            if let Some(challenge) = challenge_of(&err).cloned() {
+                                empty_c.set_icon_name(Some("kk-open-site-symbolic"));
+                                empty_c.set_title(&format!(
+                                    "{} wants to check your browser",
+                                    challenge.host
+                                ));
+                                empty_c.set_description(Some(
+                                    "Pass the check in a browser window. KomaKit then loads the page again.",
+                                ));
+                                let solve_btn = gtk4::Button::builder()
+                                    .label("Solve in browser")
+                                    .css_classes(["suggested-action", "pill"])
+                                    .halign(gtk4::Align::Center)
+                                    .build();
+                                let ctx_btn = ctx_done.clone();
+                                let lp_weak = Rc::clone(&lp_self_c);
+                                solve_btn.connect_clicked(move |_| {
+                                    let lp_weak = Rc::clone(&lp_weak);
+                                    let same = Rc::clone(&same_listing);
+                                    browser_session::solve(
+                                        &ctx_btn,
+                                        challenge.clone(),
+                                        move || {
+                                            if same()
+                                                && let Some(lp) = lp_weak
+                                                    .borrow()
+                                                    .as_ref()
+                                                    .and_then(Weak::upgrade)
+                                            {
+                                                lp(page_num);
+                                            }
+                                        },
+                                    );
+                                });
+                                empty_c.set_child(Some(&solve_btn));
+                                stack_c.set_visible_child_name("empty");
+                                prev_btn_c.set_sensitive(false);
+                                next_btn_c.set_sensitive(false);
+                                ctx_done.set_status("Browser check required");
+                                return;
+                            }
+
+                            if err.to_string().to_ascii_lowercase().contains("webview")
+                                && let Some(home_url) = src_home_url
+                            {
+                                empty_c.set_icon_name(Some("kk-open-site-symbolic"));
+                                empty_c.set_title("This source needs its website");
+                                empty_c.set_description(Some(
+                                    "Open the site in a browser window, then press Done. KomaKit then loads the page again.",
+                                ));
+                                let open_btn = gtk4::Button::builder()
+                                    .label("Open site in browser")
+                                    .css_classes(["suggested-action", "pill"])
+                                    .halign(gtk4::Align::Center)
+                                    .build();
+                                let ctx_btn = ctx_done.clone();
+                                let lp_weak = Rc::clone(&lp_self_c);
+                                open_btn.connect_clicked(move |_| {
+                                    let lp_weak = Rc::clone(&lp_weak);
+                                    let same = Rc::clone(&same_listing);
+                                    browser_session::open_site(&ctx_btn, &home_url, move || {
+                                        if same()
+                                            && let Some(lp) =
+                                                lp_weak.borrow().as_ref().and_then(Weak::upgrade)
+                                        {
+                                            lp(page_num);
+                                        }
+                                    });
+                                });
+                                empty_c.set_child(Some(&open_btn));
+                                stack_c.set_visible_child_name("empty");
+                                prev_btn_c.set_sensitive(false);
+                                next_btn_c.set_sensitive(false);
+                                ctx_done.set_status("Website sign-in required");
+                                return;
+                            }
+
                             ctx_done.toast(&format!("Browse error: {err}"));
-                            ctx_done.set_status("Sidecar recovered after error");
+                            ctx_done.set_status("Browse failed");
+                            // A failed page turn leaves the old page showing; for a new source
+                            // or search the old page number means nothing.
+                            let (shown_key, shown_page) = shown_c.borrow().clone();
+                            if shown_key == query_key {
+                                page_c.set(shown_page);
+                                page_lbl_c.set_text(&format!("Page {}", page_c.get()));
+                                prev_btn_c.set_sensitive(page_c.get() > 1);
+                                next_btn_c.set_sensitive(has_next_c.get());
+                            }
                         }
                     }
                 },
             );
         })
     };
+    *load_page_self.borrow_mut() = Some(Rc::downgrade(&load_page));
 
     // Jump straight to the dedicated Global Search view (carrying any typed query).
     {
@@ -285,13 +479,32 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         });
     }
 
+    let reset_filters: Rc<dyn Fn()> = {
+        let filters_c = Rc::clone(&filters_rc);
+        let active_c = Rc::clone(&active_filters_rc);
+        let filters_btn = filters_btn.clone();
+        Rc::new(move || {
+            filters_c.borrow_mut().clear();
+            active_c.set(false);
+            filters_btn.set_label("Filters");
+            filters_btn.remove_css_class("suggested-action");
+        })
+    };
+
+    // Package and source id. Kept while the list is empty, so the choice survives a sidecar restart.
+    let selected_source: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
+
     let refresh_fn: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
         let sources_rc = Rc::clone(&sources_rc);
+        let selected_source = Rc::clone(&selected_source);
         let source_dd = source_dd.clone();
         let stack = stack.clone();
+        let empty = empty.clone();
+        let page_rc = Rc::clone(&page_rc);
         let updating = Rc::clone(&updating_sources);
         let sync_btns = Rc::clone(&sync_source_buttons);
+        let reset_filters = Rc::clone(&reset_filters);
         let lp = Rc::clone(&load_page);
         Rc::new(move || {
             let was_empty = sources_rc.borrow().is_empty();
@@ -304,17 +517,50 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                 }
             }
             let str_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let kept = selected_source
+                .borrow()
+                .as_ref()
+                .and_then(|(pkg, id)| list.iter().position(|(p, src)| p == pkg && src.id == *id));
+            // The local source is listed first and always there, so it is only the
+            // default until an extension has loaded.
+            let selected = kept.or_else(|| {
+                list.iter()
+                    .position(|(pkg, _)| pkg != LOCAL_PACKAGE)
+                    .or((!list.is_empty()).then_some(0))
+            });
             updating.set(true);
+            // A new model resets the selection to the first source.
             source_dd.set_model(Some(&gtk4::StringList::new(&str_refs)));
-            updating.set(false);
-            let is_empty = list.is_empty();
-            if is_empty {
-                stack.set_visible_child_name("empty");
+            if let Some(idx) = selected {
+                source_dd.set_selected(idx as u32);
             }
+            updating.set(false);
+            let shown = selected.map(|idx| (list[idx].0.clone(), list[idx].1.id.clone()));
             *sources_rc.borrow_mut() = list;
+            let Some(shown) = shown else {
+                empty.set_icon_name(Some("kk-search-symbolic"));
+                empty.set_title("No source loaded");
+                empty.set_description(Some(
+                    "Open Extensions to load an installed APK, or Repos to add a Mihon repository.",
+                ));
+                empty.set_child(gtk4::Widget::NONE);
+                stack.set_visible_child_name("empty");
+                sync_btns();
+                return;
+            };
+            // Its folder may have changed, and listing it again is cheap.
+            let is_local = shown.0 == LOCAL_PACKAGE;
+            if kept.is_none() {
+                selected_source.replace((!is_local).then_some(shown));
+                reset_filters();
+            }
             sync_btns();
-            if !is_empty && (was_empty || stack.visible_child_name().as_deref() == Some("empty")) {
-                lp(1);
+            if kept.is_none()
+                || is_local
+                || was_empty
+                || stack.visible_child_name().as_deref() == Some("empty")
+            {
+                lp(if kept.is_some() { page_rc.get() } else { 1 });
             }
         })
     };
@@ -338,17 +584,19 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     {
         let lp = Rc::clone(&load_page);
         let sources_c = Rc::clone(&sources_rc);
-        let filters_c = Rc::clone(&filters_rc);
-        let active_c = Rc::clone(&active_filters_rc);
-        let filters_btn_c = filters_btn.clone();
         let sync_btns = Rc::clone(&sync_source_buttons);
         let updating = Rc::clone(&updating_sources);
-        source_dd.connect_selected_notify(move |_| {
-            if !updating.get() && !sources_c.borrow().is_empty() {
-                filters_c.borrow_mut().clear();
-                active_c.set(false);
-                filters_btn_c.set_label("Filters");
-                filters_btn_c.remove_css_class("suggested-action");
+        source_dd.connect_selected_notify(move |dd| {
+            if updating.get() {
+                return;
+            }
+            let picked = sources_c
+                .borrow()
+                .get(dd.selected() as usize)
+                .map(|(pkg, src)| (pkg.clone(), src.id.clone()));
+            if picked.is_some() {
+                selected_source.replace(picked);
+                reset_filters();
                 sync_btns();
                 lp(1);
             }
@@ -390,23 +638,36 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             let btn_done = filters_btn_c.clone();
             let lp_done = Rc::clone(&lp);
             let src_name = src.name.clone();
+            let asked = (pkg.clone(), src.id.clone());
+            let sources_done = Rc::clone(&sources_c);
+            let source_dd_done = source_dd_c.clone();
             spawn_bg(
                 move || sc.filters(&pkg, &src.id),
-                move |res| match res {
-                    Ok(list) if !list.is_empty() => {
-                        *filters_done.borrow_mut() = list.clone();
-                        open_filters_dialog(
-                            &ctx_done,
-                            &src_name,
-                            list,
-                            filters_done,
-                            active_done,
-                            btn_done,
-                            lp_done,
-                        );
+                move |res| {
+                    let still_selected = sources_done
+                        .borrow()
+                        .get(source_dd_done.selected() as usize)
+                        .is_some_and(|(pkg, src)| *pkg == asked.0 && src.id == asked.1);
+                    // Another source was picked meanwhile, or a second click already got here.
+                    if !still_selected || !filters_done.borrow().is_empty() {
+                        return;
                     }
-                    Ok(_) => ctx_done.toast(&format!("{src_name} exposes no filters")),
-                    Err(err) => ctx_done.toast(&format!("Failed to load filters: {err}")),
+                    match res {
+                        Ok(list) if !list.is_empty() => {
+                            *filters_done.borrow_mut() = list.clone();
+                            open_filters_dialog(
+                                &ctx_done,
+                                &src_name,
+                                list,
+                                filters_done,
+                                active_done,
+                                btn_done,
+                                lp_done,
+                            );
+                        }
+                        Ok(_) => ctx_done.toast(&format!("{src_name} exposes no filters")),
+                        Err(err) => ctx_done.toast(&format!("Failed to load filters: {err}")),
+                    }
                 },
             );
         });
@@ -424,6 +685,37 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                 return;
             };
             open_source_settings_dialog(&ctx_c, pkg, src);
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let sources_c = Rc::clone(&sources_rc);
+        let source_dd_c = source_dd.clone();
+        let lp_weak = Rc::downgrade(&load_page);
+        site_btn.connect_clicked(move |_| {
+            let Some((pkg, src)) = sources_c
+                .borrow()
+                .get(source_dd_c.selected() as usize)
+                .cloned()
+            else {
+                return;
+            };
+            let Some(url) = src.home_url.as_deref() else {
+                return;
+            };
+            let sources_done = Rc::clone(&sources_c);
+            let source_dd_done = source_dd_c.clone();
+            let lp_weak = lp_weak.clone();
+            let src_id = src.id;
+            browser_session::open_site(&ctx_c, url, move || {
+                let still_shown = sources_done
+                    .borrow()
+                    .get(source_dd_done.selected() as usize)
+                    .is_some_and(|(p, s)| *p == pkg && s.id == src_id);
+                if still_shown && let Some(lp) = lp_weak.upgrade() {
+                    lp(1);
+                }
+            });
         });
     }
     {
@@ -925,7 +1217,6 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
     root.set_margin_top(12);
     root.set_margin_bottom(16);
 
-    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let install_btn = gtk4::Button::builder()
         .label("Install APK…")
         .css_classes(["suggested-action"])
@@ -933,10 +1224,12 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
     let trust_all_btn = gtk4::Button::with_label("Trust & Load All");
     let refresh_btn = gtk4::Button::with_label("Refresh");
     let spike_btn = gtk4::Button::with_label("Load Spike APKs");
-    actions.append(&install_btn);
-    actions.append(&trust_all_btn);
-    actions.append(&refresh_btn);
-    actions.append(&spike_btn);
+    let actions = wrap_row(&[
+        install_btn.upcast_ref(),
+        trust_all_btn.upcast_ref(),
+        refresh_btn.upcast_ref(),
+        spike_btn.upcast_ref(),
+    ]);
     root.append(&actions);
 
     let scroll = gtk4::ScrolledWindow::builder().vexpand(true).build();
@@ -973,7 +1266,13 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                             list_c.append(&row);
                             return;
                         }
+                        // One width for the text buttons keeps the 18+ tags in line.
+                        let buttons = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
                         for ext in exts {
+                            if ext.built_in {
+                                list_c.append(&built_in_row(&ctx_d, &ext, &buttons));
+                                continue;
+                            }
                             let trusted = ctx_d
                                 .data
                                 .borrow()
@@ -999,6 +1298,9 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                     ext.package_name, ext.version_name
                                 )))
                                 .build();
+                            if ext.is_nsfw {
+                                row.add_suffix(&adult_pill());
+                            }
 
                             let load_btn = gtk4::Button::with_label(if ext.loaded {
                                 "Reload"
@@ -1011,6 +1313,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                 load_btn.add_css_class("suggested-action");
                             }
                             load_btn.set_valign(gtk4::Align::Center);
+                            buttons.add_widget(&load_btn);
                             let sidecar_l = ctx_d.sidecar_client();
                             let pkg = ext.package_name.clone();
                             let ctx_l = ctx_d.clone();
@@ -1053,28 +1356,28 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                             });
                             row.add_suffix(&load_btn);
 
-                            if trusted {
-                                let untrust_btn =
-                                    gtk4::Button::from_icon_name("security-medium-symbolic");
-                                untrust_btn.add_css_class("flat");
-                                untrust_btn.set_valign(gtk4::Align::Center);
-                                untrust_btn
-                                    .set_tooltip_text(Some("Revoke trust (stop auto-loading)"));
-                                let pkg_u = ext.package_name.clone();
-                                let ctx_u = ctx_d.clone();
-                                let self_u = Rc::clone(&self_c);
-                                untrust_btn.connect_clicked(move |_| {
-                                    ctx_u.data.borrow_mut().trusted_packages.remove(&pkg_u);
-                                    ctx_u.persist();
-                                    ctx_u.toast("Trust revoked — will not auto-load on startup");
-                                    if let Some(f) = self_u.borrow().as_ref() {
-                                        f();
-                                    }
-                                });
-                                row.add_suffix(&untrust_btn);
-                            }
+                            let untrust_btn = gtk4::Button::from_icon_name("kk-trust-symbolic");
+                            untrust_btn.add_css_class("flat");
+                            untrust_btn.set_valign(gtk4::Align::Center);
+                            untrust_btn.set_tooltip_text(Some("Revoke trust (stop auto-loading)"));
+                            let pkg_u = ext.package_name.clone();
+                            let ctx_u = ctx_d.clone();
+                            let self_u = Rc::clone(&self_c);
+                            untrust_btn.connect_clicked(move |_| {
+                                ctx_u.data.borrow_mut().trusted_packages.remove(&pkg_u);
+                                ctx_u.persist();
+                                ctx_u.toast("Trust revoked — will not auto-load on startup");
+                                if let Some(f) = self_u.borrow().as_ref() {
+                                    f();
+                                }
+                            });
+                            // Hidden but still taking its place, so every row lines up.
+                            untrust_btn.set_opacity(if trusted { 1.0 } else { 0.0 });
+                            untrust_btn.set_sensitive(trusted);
+                            untrust_btn.set_can_target(trusted);
+                            row.add_suffix(&untrust_btn);
 
-                            let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+                            let del_btn = gtk4::Button::from_icon_name("kk-delete-symbolic");
                             del_btn.add_css_class("flat");
                             del_btn.set_valign(gtk4::Align::Center);
                             let sc_d = ctx_d.sidecar_client();
@@ -1127,6 +1430,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                 .extensions
                 .borrow()
                 .iter()
+                .filter(|e| !e.built_in)
                 .map(|e| e.package_name.clone())
                 .collect();
             if pkgs.is_empty() {
@@ -1253,6 +1557,40 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
 }
 
 /// Extension Repositories view: add/remove/refresh Mihon repos + search & install remote APKs.
+/// The row for an extension that ships inside the sidecar.
+fn built_in_row(ctx: &AppCtx, ext: &ExtensionInfo, buttons: &gtk4::SizeGroup) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(ext.display_name()))
+        .subtitle(glib::markup_escape_text(&format!(
+            "Built-in • {}",
+            plural(ext.sources.len(), "source")
+        )))
+        .build();
+    if ext.is_nsfw {
+        row.add_suffix(&adult_pill());
+    }
+    if ext.package_name != LOCAL_PACKAGE {
+        return row;
+    }
+    let open_btn = gtk4::Button::with_label("Open folder");
+    open_btn.set_valign(gtk4::Align::Center);
+    buttons.add_widget(&open_btn);
+    let ctx = ctx.clone();
+    open_btn.connect_clicked(move |_| {
+        let sidecar = ctx.sidecar_client();
+        let ctx_done = ctx.clone();
+        spawn_bg(
+            move || sidecar.local_dir(),
+            move |res| match res {
+                Ok(dir) => open_folder(&ctx_done, &dir.path),
+                Err(err) => ctx_done.toast(&format!("Couldn't find the folder: {err}")),
+            },
+        );
+    });
+    row.add_suffix(&open_btn);
+    row
+}
+
 pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     root.set_margin_start(16);
@@ -1320,7 +1658,7 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
                 repo_list.append(
                     &adw::ActionRow::builder()
                         .title("No extension repositories added")
-                        .subtitle("Paste a Mihon-compatible index.min.json URL above.")
+                        .subtitle("Paste a Mihon-compatible repository URL (index.min.json or index.pb) above.")
                         .build(),
                 );
             } else {
@@ -1337,7 +1675,7 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
                             repo.index_url
                         )))
                         .build();
-                    let del = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    let del = gtk4::Button::from_icon_name("kk-delete-symbolic");
                     del.add_css_class("flat");
                     del.set_valign(gtk4::Align::Center);
                     let ctx_d = ctx_c.clone();
@@ -1384,6 +1722,7 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
                     .to_lowercase()
                     .cmp(&b.display_name().to_lowercase())
             });
+            let buttons = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
             for entry in entries.into_iter().take(150) {
                 let installed_ver = installed_pkgs.get(&entry.pkg).copied();
                 let btn_label = match installed_ver {
@@ -1402,14 +1741,18 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
                         entry.pkg, entry.version, entry.repo_name
                     )))
                     .build();
+                if entry.nsfw != 0 {
+                    row.add_suffix(&adult_pill());
+                }
                 let inst_btn = gtk4::Button::with_label(btn_label);
                 inst_btn.set_valign(gtk4::Align::Center);
+                buttons.add_widget(&inst_btn);
                 if btn_label != "Reinstall" {
                     inst_btn.add_css_class("suggested-action");
                 }
                 let sc = ctx_c.sidecar_client();
                 let dl_url = entry.apk_download_url();
-                let file_name = entry.apk.clone();
+                let file_name = entry.apk_file_name();
                 let ctx_i = ctx_c.clone();
                 inst_btn.connect_clicked(move |b| {
                     b.set_sensitive(false);
@@ -1580,7 +1923,7 @@ pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
                     )))
                     .build();
                 let del_btn = gtk4::Button::builder()
-                    .icon_name("user-trash-symbolic")
+                    .icon_name("kk-delete-symbolic")
                     .css_classes(["flat"])
                     .valign(gtk4::Align::Center)
                     .tooltip_text("Remove plugin")

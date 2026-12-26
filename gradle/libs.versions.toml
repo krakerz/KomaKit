@@ -63,6 +63,7 @@ okhttp = "5.3.2"
 okio = "3.17.0"
 photoView = "2.3.0"
 quickJs = "547f5b1597"
+quickjs-desktop = "1.1.4"
 reorderable = "3.1.0"
 rxJava = "1.3.8"
 shizuku = "13.1.5"
@@ -74,6 +75,7 @@ subsamplingScaleImageView = "66e0db195d"
 swipe = "1.3.0"
 tapmoc = "0.4.0"
 timber = "5.0.1"
+twelvemonkeys-imageio = "3.15.3"
 unifile = "084a54140a"
 voyager = "1.1.0-beta03"
 xmlutil = "0.91.3"
@@ -172,8 +174,10 @@ okhttp-dnsOverHttps = { module = "com.squareup.okhttp3:okhttp-dnsoverhttps", ver
 okhttp-logging = { module = "com.squareup.okhttp3:logging-interceptor", version.ref = "okhttp" }
 okhttp-zstd = { module = "com.squareup.okhttp3:okhttp-zstd", version.ref = "okhttp" }
 okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
+pdfbox = { module = "org.apache.pdfbox:pdfbox", version = "3.0.8" }
 photoView = { module = "com.github.chrisbanes:PhotoView", version.ref = "photoView" }
 quickJs = { module = "com.github.zhanghai.quickjs-java:quickjs-android", version.ref = "quickJs" }
+quickjs-desktop = { module = "io.github.dokar3:quickjs-kt-jvm", version.ref = "quickjs-desktop" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 rxJava = { module = "io.reactivex:rxjava", version.ref = "rxJava" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
@@ -188,6 +192,8 @@ subsamplingScaleImageView = { module = "com.github.tachiyomiorg:subsampling-scal
 swipe = { module = "me.saket.swipe:swipe", version.ref = "swipe" }
 tapmoc-gradle = { module = "com.gradleup.tapmoc:tapmoc-gradle-plugin", version.ref = "tapmoc" }
 timber = { module = "com.jakewharton.timber:timber", version.ref = "timber" }
+twelvemonkeys-imageio-jpeg = { module = "com.twelvemonkeys.imageio:imageio-jpeg", version.ref = "twelvemonkeys-imageio" }
+twelvemonkeys-imageio-webp = { module = "com.twelvemonkeys.imageio:imageio-webp", version.ref = "twelvemonkeys-imageio" }
 unifile = { module = "com.github.komikku-app:UniFile", version.ref = "unifile" }
 voyager-navigator = { module = "cafe.adriel.voyager:voyager-navigator", version.ref = "voyager" }
 voyager-screenModel = { module = "cafe.adriel.voyager:voyager-screenmodel", version.ref = "voyager" }

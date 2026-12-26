@@ -179,7 +179,7 @@ class DesktopPluginLoader(
         val service = serviceClass.getDeclaredConstructor().newInstance() as Service
         val pluginCtx = DesktopContext(
             pkgName = meta.packageName,
-            baseDir = File(dataDir, meta.packageName).apply { mkdirs() },
+            baseDir = pluginDataDir(meta.packageName).apply { mkdirs() },
             customClassLoader = classLoader,
         )
         service.attachForDesktop(pluginCtx)
@@ -196,5 +196,15 @@ class DesktopPluginLoader(
             dexCacheHit = cacheHit,
             loadTimeMs = System.currentTimeMillis() - startMs,
         )
+    }
+
+    private fun pluginDataDir(packageName: String): File {
+        val dir = File(dataDir, packageName)
+        if (!ApkParser.isValidPackageName(packageName) ||
+            !dir.canonicalPath.startsWith(dataDir.canonicalPath + File.separator)
+        ) {
+            throw ApkValidationException("Invalid plugin package name: $packageName")
+        }
+        return dir
     }
 }

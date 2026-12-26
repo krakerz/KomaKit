@@ -2,20 +2,27 @@
 
 use crate::app::{AppCtx, RefreshSlot, plural};
 use crate::model::{ChapterItem, DownloadEntry, DownloadStatus, MangaItem};
+use crate::sidecar::{CancelToken, ChapterRef, MangaRef};
 use crate::store::{default_home_dir, now_ms};
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::collections::hash_map::DefaultHasher;
+use siphasher::sip::SipHasher13;
 use std::fs;
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 pub struct DownloadsView {
     pub widget: gtk4::Box,
     pub refresh: Rc<dyn Fn()>,
+}
+
+/// The download whose worker thread has not ended yet.
+pub struct ActiveDownload {
+    pub key: String,
+    pub token: CancelToken,
 }
 
 enum DownloadEvent {
@@ -38,15 +45,120 @@ enum DownloadEvent {
     },
 }
 
+impl DownloadEvent {
+    fn is_terminal(&self) -> bool {
+        matches!(self, Self::Finished { .. } | Self::Failed { .. })
+    }
+}
+
+fn apply_event(entries: &mut [DownloadEntry], event: DownloadEvent) {
+    let (DownloadEvent::PagesKnown { key, .. }
+    | DownloadEvent::PageSaved { key, .. }
+    | DownloadEvent::Finished { key, .. }
+    | DownloadEvent::Failed { key, .. }) = &event;
+    let Some(entry) = entries.iter_mut().find(|d| &d.key == key) else {
+        return;
+    };
+    match event {
+        DownloadEvent::PagesKnown { total, .. } => entry.page_count = total,
+        DownloadEvent::PageSaved { done, total, .. } => {
+            entry.downloaded_pages = done;
+            entry.page_count = total;
+        }
+        DownloadEvent::Finished { total, .. } => {
+            entry.status = DownloadStatus::Done;
+            entry.downloaded_pages = total;
+            entry.page_count = total;
+            entry.error = None;
+        }
+        DownloadEvent::Failed { error, .. } => {
+            entry.status = DownloadStatus::Failed;
+            entry.error = Some(error);
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Drained {
+    changed: bool,
+    ended: bool,
+}
+
+/// Applies the worker's pending events. Once `token` is cancelled they are only consumed,
+/// because the list may already hold a new entry under the same key.
+fn drain_events(
+    rx: &Receiver<DownloadEvent>,
+    key: &str,
+    token: &CancelToken,
+    entries: &mut [DownloadEntry],
+) -> Drained {
+    let mut drained = Drained::default();
+    while !drained.ended {
+        let event = match rx.try_recv() {
+            Ok(event) => event,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => DownloadEvent::Failed {
+                key: key.to_owned(),
+                error: "Download worker stopped unexpectedly".to_owned(),
+            },
+        };
+        drained.ended = event.is_terminal();
+        if !token.is_cancelled() {
+            apply_event(entries, event);
+            drained.changed = true;
+        }
+    }
+    drained
+}
+
+fn requeue_interrupted(entries: &mut [DownloadEntry]) -> bool {
+    let mut changed = false;
+    for entry in entries {
+        if entry.status == DownloadStatus::Downloading {
+            entry.status = DownloadStatus::Queued;
+            entry.downloaded_pages = 0;
+            entry.error = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Requeues downloads cut off by the app closing, then starts the queue.
+pub fn resume_downloads(ctx: &AppCtx) {
+    let changed = requeue_interrupted(&mut ctx.data.borrow_mut().downloads);
+    if changed {
+        ctx.persist();
+    }
+    ctx.refresh_downloads();
+    pump_queue(ctx);
+}
+
 #[must_use]
 pub fn download_key(manga_key: &str, chapter_url: &str) -> String {
     format!("{manga_key}::{chapter_url}")
 }
 
-fn dir_hash(key: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
+/// SipHash-1-3 with zero keys over the bytes and a 0xff terminator. These are the names std's
+/// `DefaultHasher` gave a `str`, pinned here because download directories are stored on disk.
+#[must_use]
+pub fn stable_hash(key: &str) -> String {
+    let mut hasher = SipHasher13::new();
+    hasher.write(key.as_bytes());
+    hasher.write_u8(0xff);
     format!("{:016x}", hasher.finish())
+}
+
+/// The manga URL inside a [`MangaItem::key`], which may itself contain `|`.
+fn manga_url_from_key(manga_key: &str) -> &str {
+    manga_key.splitn(3, '|').nth(2).unwrap_or_default()
+}
+
+fn delete_download_dir(key: &str) {
+    let dir = downloads_root_dir().join(stable_hash(key));
+    if dir.is_dir() {
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[must_use]
@@ -56,7 +168,7 @@ pub fn downloads_root_dir() -> PathBuf {
 
 #[must_use]
 pub fn chapter_download_dir(manga_key: &str, chapter_url: &str) -> PathBuf {
-    downloads_root_dir().join(dir_hash(&download_key(manga_key, chapter_url)))
+    downloads_root_dir().join(stable_hash(&download_key(manga_key, chapter_url)))
 }
 
 #[must_use]
@@ -96,15 +208,27 @@ pub fn chapter_download_status(
 pub fn enqueue_chapters(ctx: &AppCtx, manga: &MangaItem, chapters: &[ChapterItem]) {
     let manga_key = manga.key();
     let mut added = 0usize;
+    let cancelled_key = ctx
+        .active_download
+        .borrow()
+        .as_ref()
+        .filter(|active| active.token.is_cancelled())
+        .map(|active| active.key.clone());
     {
         let mut data = ctx.data.borrow_mut();
         for ch in chapters {
-            if offline_page_paths(&manga_key, &ch.url).is_some() {
+            let key = download_key(&manga_key, &ch.url);
+            // A cancelled worker's files are about to be deleted, so they don't count as offline.
+            if cancelled_key.as_ref() != Some(&key)
+                && offline_page_paths(&manga_key, &ch.url).is_some()
+            {
                 continue;
             }
-            let key = download_key(&manga_key, &ch.url);
             if let Some(existing) = data.downloads.iter_mut().find(|d| d.key == key) {
-                if existing.status == DownloadStatus::Failed {
+                if matches!(
+                    existing.status,
+                    DownloadStatus::Failed | DownloadStatus::Done
+                ) {
                     existing.status = DownloadStatus::Queued;
                     existing.error = None;
                     existing.downloaded_pages = 0;
@@ -141,9 +265,10 @@ pub fn enqueue_chapters(ctx: &AppCtx, manga: &MangaItem, chapters: &[ChapterItem
 }
 
 pub fn remove_download(ctx: &AppCtx, key: &str) {
-    let dir = downloads_root_dir().join(dir_hash(key));
-    if dir.is_dir() {
-        let _ = fs::remove_dir_all(&dir);
+    match ctx.active_download.borrow().as_ref() {
+        // Its worker may still be writing: the poll closure deletes the directory when it ends.
+        Some(active) if active.key == key => active.token.cancel(),
+        _ => delete_download_dir(key),
     }
     ctx.data.borrow_mut().downloads.retain(|d| d.key != key);
     ctx.persist();
@@ -151,7 +276,7 @@ pub fn remove_download(ctx: &AppCtx, key: &str) {
 }
 
 pub fn pump_queue(ctx: &AppCtx) {
-    if *ctx.downloads_running.borrow() {
+    if ctx.active_download.borrow().is_some() {
         return;
     }
     let next = {
@@ -167,51 +292,42 @@ pub fn pump_queue(ctx: &AppCtx) {
         entry.error = None;
         entry.clone()
     };
-    *ctx.downloads_running.borrow_mut() = true;
+    let token = CancelToken::new();
+    *ctx.active_download.borrow_mut() = Some(ActiveDownload {
+        key: next.key.clone(),
+        token: token.clone(),
+    });
     ctx.persist();
     ctx.refresh_downloads();
 
+    let manga_memo = {
+        let data = ctx.data.borrow();
+        let manga = data.library.iter().find(|m| m.key() == next.manga_key);
+        manga.and_then(|m| m.memo.clone())
+    };
     let sidecar = ctx.sidecar_client();
     let (tx, rx) = mpsc::channel::<DownloadEvent>();
     let target_dir = chapter_download_dir(&next.manga_key, &next.chapter_url);
-    let manga_url = next
-        .manga_key
-        .split('|')
-        .nth(2)
-        .unwrap_or_default()
-        .to_owned();
+    let key = next.key.clone();
+    let worker_token = token.clone();
 
     thread::spawn(move || {
         let work = (|| -> anyhow::Result<usize> {
             fs::create_dir_all(&target_dir)?;
-            let pages = match sidecar.pages(
+            let pages = sidecar.pages_with_memo_refresh(
                 &next.package_name,
                 &next.source_id,
-                &next.chapter_url,
-                next.chapter_memo.as_ref(),
-            ) {
-                Ok(p) if !p.is_empty() => p,
-                Ok(_) | Err(_) if !manga_url.is_empty() => {
-                    let refreshed = sidecar.chapters(
-                        &next.package_name,
-                        &next.source_id,
-                        &manga_url,
-                        &next.manga_title,
-                    )?;
-                    let memo = refreshed
-                        .into_iter()
-                        .find(|c| c.url == next.chapter_url)
-                        .and_then(|c| c.memo);
-                    sidecar.pages(
-                        &next.package_name,
-                        &next.source_id,
-                        &next.chapter_url,
-                        memo.as_ref(),
-                    )?
-                }
-                Ok(p) => p,
-                Err(err) => return Err(err),
-            };
+                ChapterRef {
+                    url: &next.chapter_url,
+                    name: &next.chapter_name,
+                    memo: next.chapter_memo.as_ref(),
+                },
+                MangaRef {
+                    url: manga_url_from_key(&next.manga_key),
+                    title: &next.manga_title,
+                    memo: manga_memo.as_ref(),
+                },
+            )?;
             if pages.is_empty() {
                 anyhow::bail!("Source returned no pages for this chapter");
             }
@@ -222,12 +338,16 @@ pub fn pump_queue(ctx: &AppCtx) {
             });
             let mut local_paths = Vec::with_capacity(total);
             for (idx, page) in pages.iter().enumerate() {
-                let cache_key = format!("dl_{}_{idx}", dir_hash(&next.key));
-                let reply = sidecar.fetch_image(
+                if worker_token.is_cancelled() {
+                    anyhow::bail!("Download cancelled");
+                }
+                let cache_key = format!("dl_{}_{idx}", stable_hash(&next.key));
+                let reply = sidecar.fetch_page_cancellable(
                     &next.package_name,
                     &next.source_id,
-                    &page.image_url,
+                    page,
                     &cache_key,
+                    &worker_token,
                 )?;
                 let src_path = Path::new(&reply.path);
                 let ext = src_path
@@ -267,75 +387,21 @@ pub fn pump_queue(ctx: &AppCtx) {
 
     let ctx_c = ctx.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-        let mut finished = false;
-        while let Ok(ev) = rx.try_recv() {
-            match ev {
-                DownloadEvent::PagesKnown { key, total } => {
-                    if let Some(d) = ctx_c
-                        .data
-                        .borrow_mut()
-                        .downloads
-                        .iter_mut()
-                        .find(|d| d.key == key)
-                    {
-                        d.page_count = total;
-                    }
-                    ctx_c.refresh_downloads();
-                }
-                DownloadEvent::PageSaved { key, done, total } => {
-                    if let Some(d) = ctx_c
-                        .data
-                        .borrow_mut()
-                        .downloads
-                        .iter_mut()
-                        .find(|d| d.key == key)
-                    {
-                        d.downloaded_pages = done;
-                        d.page_count = total;
-                    }
-                    ctx_c.refresh_downloads();
-                }
-                DownloadEvent::Finished { key, total } => {
-                    if let Some(d) = ctx_c
-                        .data
-                        .borrow_mut()
-                        .downloads
-                        .iter_mut()
-                        .find(|d| d.key == key)
-                    {
-                        d.status = DownloadStatus::Done;
-                        d.downloaded_pages = total;
-                        d.page_count = total;
-                        d.error = None;
-                    }
-                    ctx_c.persist();
-                    ctx_c.refresh_downloads();
-                    finished = true;
-                }
-                DownloadEvent::Failed { key, error } => {
-                    if let Some(d) = ctx_c
-                        .data
-                        .borrow_mut()
-                        .downloads
-                        .iter_mut()
-                        .find(|d| d.key == key)
-                    {
-                        d.status = DownloadStatus::Failed;
-                        d.error = Some(error);
-                    }
-                    ctx_c.persist();
-                    ctx_c.refresh_downloads();
-                    finished = true;
-                }
+        let drained = drain_events(&rx, &key, &token, &mut ctx_c.data.borrow_mut().downloads);
+        if !drained.ended {
+            if drained.changed {
+                ctx_c.refresh_downloads();
             }
+            return glib::ControlFlow::Continue;
         }
-        if finished {
-            *ctx_c.downloads_running.borrow_mut() = false;
-            pump_queue(&ctx_c);
-            glib::ControlFlow::Break
-        } else {
-            glib::ControlFlow::Continue
+        if token.is_cancelled() {
+            delete_download_dir(&key);
         }
+        *ctx_c.active_download.borrow_mut() = None;
+        ctx_c.persist();
+        ctx_c.refresh_downloads();
+        pump_queue(&ctx_c);
+        glib::ControlFlow::Break
     });
 }
 
@@ -349,11 +415,15 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
     let toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let summary_lbl = gtk4::Label::new(Some("0 downloads"));
     summary_lbl.set_hexpand(true);
+    summary_lbl.set_wrap(true);
+    summary_lbl.set_width_chars(14);
     summary_lbl.set_xalign(0.0);
     summary_lbl.add_css_class("dim-label");
 
     let retry_btn = gtk4::Button::with_label("Retry failed");
     let clear_btn = gtk4::Button::with_label("Clear done");
+    retry_btn.set_valign(gtk4::Align::Center);
+    clear_btn.set_valign(gtk4::Align::Center);
     toolbar.append(&summary_lbl);
     toolbar.append(&retry_btn);
     toolbar.append(&clear_btn);
@@ -484,7 +554,7 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                 row.append(&status_pill);
 
                 if entry.status == DownloadStatus::Failed {
-                    let retry = gtk4::Button::from_icon_name("view-refresh-symbolic");
+                    let retry = gtk4::Button::from_icon_name("kk-retry-symbolic");
                     retry.set_tooltip_text(Some("Retry download"));
                     retry.add_css_class("flat");
                     let ctx_r = ctx_c.clone();
@@ -508,8 +578,11 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                     row.append(&retry);
                 }
 
-                let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
-                del_btn.set_tooltip_text(Some("Remove download"));
+                let del_btn = gtk4::Button::from_icon_name("kk-delete-symbolic");
+                del_btn.set_tooltip_text(Some(match entry.status {
+                    DownloadStatus::Queued | DownloadStatus::Downloading => "Cancel download",
+                    DownloadStatus::Done | DownloadStatus::Failed => "Remove download",
+                }));
                 del_btn.add_css_class("flat");
                 let ctx_d = ctx_c.clone();
                 let key_d = entry.key.clone();
@@ -553,10 +626,7 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                 .map(|d| d.key.clone())
                 .collect();
             for k in done_keys {
-                let dir = downloads_root_dir().join(dir_hash(&k));
-                if dir.is_dir() {
-                    let _ = fs::remove_dir_all(&dir);
-                }
+                delete_download_dir(&k);
             }
             ctx_c
                 .data
@@ -572,5 +642,138 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
     DownloadsView {
         widget: root,
         refresh,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(key: &str, status: DownloadStatus) -> DownloadEntry {
+        DownloadEntry {
+            key: key.to_owned(),
+            manga_key: "pkg|1|/m".to_owned(),
+            manga_title: "Manga".to_owned(),
+            package_name: "pkg".to_owned(),
+            source_id: "1".to_owned(),
+            chapter_url: "/c".to_owned(),
+            chapter_name: "Chapter".to_owned(),
+            chapter_memo: None,
+            page_count: 4,
+            downloaded_pages: 2,
+            status,
+            error: Some("old".to_owned()),
+            added_at_ms: 0,
+        }
+    }
+
+    fn failed(key: &str) -> DownloadEvent {
+        DownloadEvent::Failed {
+            key: key.to_owned(),
+            error: "boom".to_owned(),
+        }
+    }
+
+    #[test]
+    fn only_interrupted_downloads_are_requeued() {
+        let mut entries = [
+            entry("a", DownloadStatus::Downloading),
+            entry("b", DownloadStatus::Failed),
+            entry("c", DownloadStatus::Done),
+        ];
+        assert!(requeue_interrupted(&mut entries));
+        assert_eq!(entries[0].status, DownloadStatus::Queued);
+        assert_eq!(entries[0].downloaded_pages, 0);
+        assert_eq!(entries[0].error, None);
+        assert_eq!(entries[1], entry("b", DownloadStatus::Failed));
+        assert_eq!(entries[2], entry("c", DownloadStatus::Done));
+        assert!(!requeue_interrupted(&mut entries));
+    }
+
+    #[test]
+    fn events_update_only_their_own_entry() {
+        let other = entry("b", DownloadStatus::Queued);
+        let mut entries = [entry("a", DownloadStatus::Downloading), other.clone()];
+        let key = || "a".to_owned();
+
+        apply_event(
+            &mut entries,
+            DownloadEvent::PageSaved {
+                key: key(),
+                done: 3,
+                total: 5,
+            },
+        );
+        assert_eq!((entries[0].downloaded_pages, entries[0].page_count), (3, 5));
+
+        apply_event(&mut entries, failed("a"));
+        assert_eq!(entries[0].status, DownloadStatus::Failed);
+        assert_eq!(entries[0].error.as_deref(), Some("boom"));
+
+        apply_event(
+            &mut entries,
+            DownloadEvent::Finished {
+                key: key(),
+                total: 5,
+            },
+        );
+        assert_eq!(entries[0].status, DownloadStatus::Done);
+        assert_eq!(entries[0].error, None);
+
+        let before = entries.clone();
+        apply_event(&mut entries, failed("missing"));
+        assert_eq!(entries, before);
+        assert_eq!(entries[1], other);
+    }
+
+    #[test]
+    fn a_vanished_worker_fails_the_download() {
+        let (tx, rx) = mpsc::channel();
+        let token = CancelToken::new();
+        let mut entries = [entry("a", DownloadStatus::Downloading)];
+        assert_eq!(
+            drain_events(&rx, "a", &token, &mut entries),
+            Drained::default()
+        );
+
+        drop(tx);
+        let drained = drain_events(&rx, "a", &token, &mut entries);
+        assert!(drained.ended && drained.changed);
+        assert_eq!(entries[0].status, DownloadStatus::Failed);
+        assert_eq!(
+            entries[0].error.as_deref(),
+            Some("Download worker stopped unexpectedly")
+        );
+    }
+
+    #[test]
+    fn a_cancelled_worker_leaves_a_requeued_entry_alone() {
+        let (tx, rx) = mpsc::channel();
+        let token = CancelToken::new();
+        token.cancel();
+        let requeued = entry("a", DownloadStatus::Queued);
+        let mut entries = [requeued.clone()];
+        tx.send(failed("a")).expect("send");
+
+        let drained = drain_events(&rx, "a", &token, &mut entries);
+        assert!(drained.ended && !drained.changed);
+        assert_eq!(entries[0], requeued);
+    }
+
+    /// Recorded from std's `DefaultHasher`, which named the directories already on disk.
+    #[test]
+    fn stable_hash_keeps_existing_directory_names() {
+        assert_eq!(stable_hash(""), "30406ea523c53def");
+        assert_eq!(stable_hash("pkg|1|/manga/a::/ch/1"), "ced4e0dfda55169c");
+        assert_eq!(
+            stable_hash("eu.kanade.tachiyomi.extension.en.x|42|/m?id=1|b::/c/é"),
+            "208a508244375f4c"
+        );
+    }
+
+    #[test]
+    fn manga_url_keeps_its_pipes() {
+        assert_eq!(manga_url_from_key("pkg|1|/m?id=1|b|c"), "/m?id=1|b|c");
+        assert_eq!(manga_url_from_key("pkg|1"), "");
     }
 }

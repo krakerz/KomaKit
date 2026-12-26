@@ -2,8 +2,6 @@
 
 package android.webkit
 
-import rie_zel.komakit.desktop.compat.compatUnsupported
-
 /**
  * Singleton CookieManager bridged to desktop-core's shared persistent cookie store.
  */
@@ -19,13 +17,29 @@ abstract class CookieManager {
         @Volatile
         private var instance: CookieManager = InMemoryCookieManager()
 
+        /** Fetches what open WebViews changed. */
+        @Volatile
+        internal var beforeRead: () -> Unit = {}
+
         @JvmStatic
         fun getInstance(): CookieManager = instance
 
         fun install(manager: CookieManager) {
-            instance = manager
+            instance = PullingCookieManager(manager)
         }
     }
+}
+
+private class PullingCookieManager(private val stored: CookieManager) : CookieManager() {
+    override fun setAcceptCookie(accept: Boolean) = stored.setAcceptCookie(accept)
+    override fun acceptCookie(): Boolean = stored.acceptCookie()
+    override fun setCookie(url: String, value: String?) = stored.setCookie(url, value)
+    override fun getCookie(url: String): String? {
+        beforeRead()
+        return stored.getCookie(url)
+    }
+    override fun removeAllCookies(callback: ValueCallback<Boolean>?) = stored.removeAllCookies(callback)
+    override fun flush() = stored.flush()
 }
 
 private class InMemoryCookieManager : CookieManager() {
@@ -45,32 +59,4 @@ private class InMemoryCookieManager : CookieManager() {
         callback?.onReceiveValue(true)
     }
     override fun flush() {}
-}
-
-fun interface ValueCallback<T> {
-    fun onReceiveValue(value: T)
-}
-
-@Target(AnnotationTarget.FUNCTION)
-@Retention(AnnotationRetention.RUNTIME)
-annotation class JavascriptInterface
-
-open class WebSettings {
-    open var javaScriptEnabled: Boolean = false
-    open var domStorageEnabled: Boolean = false
-    open var userAgentString: String = ""
-}
-
-open class WebViewClient
-open class WebChromeClient
-
-open class WebView {
-    open val settings: WebSettings = WebSettings()
-    open fun loadUrl(url: String): Unit = compatUnsupported("WebView", "loadUrl($url)")
-    open fun evaluateJavascript(script: String, resultCallback: ValueCallback<String>?): Unit =
-        compatUnsupported("WebView", "evaluateJavascript")
-    open fun addJavascriptInterface(obj: Any, name: String): Unit =
-        compatUnsupported("WebView", "addJavascriptInterface($name)")
-    open fun stopLoading(): Unit = compatUnsupported("WebView", "stopLoading")
-    open fun destroy(): Unit = compatUnsupported("WebView", "destroy")
 }

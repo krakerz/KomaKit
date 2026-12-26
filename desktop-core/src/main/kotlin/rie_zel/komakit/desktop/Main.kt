@@ -20,6 +20,8 @@ private fun defaultHomeDir(): File =
     File(System.getProperty("user.home"), ".komakit-desktop").apply { mkdirs() }
 
 fun main(args: Array<String>) {
+    // Before any AWT class loads: with a display that can't be reached, measuring text would throw an AWTError.
+    System.setProperty("java.awt.headless", "true")
     if (args.isEmpty()) {
         printUsage()
         return
@@ -110,7 +112,10 @@ fun main(args: Array<String>) {
                 val apk = resolveApk(installer, apkOrPkg)
                 val loaded = extLoader.load(apk)
                 val src = loaded.sources.firstOrNull() ?: error("No Source in ${apk.name}")
-                val chapter = SChapter.create().apply { url = chapterUrl }
+                val chapter = SChapter.create().apply {
+                    url = chapterUrl
+                    name = ""
+                }
                 val pages = src.getPageList(chapter)
                 println("${src.name}: ${pages.size} pages")
                 if (outDir != null && src is HttpSource) {

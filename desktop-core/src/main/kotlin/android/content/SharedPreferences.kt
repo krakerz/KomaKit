@@ -2,6 +2,7 @@
 
 package android.content
 
+import rie_zel.komakit.desktop.moveOver
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.CopyOnWriteArraySet
@@ -95,10 +96,7 @@ class DesktopSharedPreferences(private val file: File? = null) : SharedPreferenc
         }
         val tmp = File(f.parentFile, "${f.name}.tmp")
         tmp.outputStream().use { props.store(it, "KomaKit Desktop SharedPreferences") }
-        if (!tmp.renameTo(f)) {
-            tmp.copyTo(f, overwrite = true)
-            tmp.delete()
-        }
+        tmp.moveOver(f)
     }
 
     @Synchronized override fun getAll(): Map<String, *> = HashMap(data)

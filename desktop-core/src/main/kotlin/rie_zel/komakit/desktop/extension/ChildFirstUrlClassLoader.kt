@@ -53,6 +53,9 @@ class ChildFirstUrlClassLoader(
             "uy.kohesive.injekt.",
             "logcat.",
             "tachiyomi.core.common.",
+            "app.cash.quickjs.",
+            "tachiyomi.decoder.",
+            "ca.mpreg.",
         )
 
         val PLUGIN_PARENT_FIRST_PREFIXES = listOf(

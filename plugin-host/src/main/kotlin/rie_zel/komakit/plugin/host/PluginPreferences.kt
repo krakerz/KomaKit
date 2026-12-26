@@ -16,6 +16,10 @@ class PluginPreferences(private val preferenceStore: PreferenceStore) {
     val trustedPlugins: Preference<Set<String>> =
         preferenceStore.getStringSet(Preference.appStateKey("plugin_trusted"), emptySet())
 
+    /** Category IDs (as strings) where [pluginId] auto-enables in the reader; empty = all categories. */
+    fun autoEnableCategories(pluginId: String): Preference<Set<String>> =
+        preferenceStore.getStringSet("plugin_auto_enable_categories_$pluginId", emptySet())
+
     /** A plugin setting, stored as a [PluginJson]-encoded [SettingValue]; secret text keys are private. */
     fun setting(pluginId: String, item: SettingItem): Preference<SettingValue> {
         val default = item.defaultValue()

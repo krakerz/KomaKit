@@ -2,8 +2,14 @@
 
 use crate::app::{AppCtx, ReaderTarget, load_cover_async, spawn_bg};
 use crate::model::{ChapterItem, DownloadStatus, MangaItem, ReadingProgress};
-use crate::store::{now_ms, remove_library_manga, save_progress, upsert_library_manga};
+use crate::sidecar::MangaRef;
+use crate::store::{
+    now_ms, remove_library_manga, resume_page, save_progress, upsert_library_manga,
+};
+use crate::ui::browser_session;
+use crate::ui::cover_grid::cover_frame;
 use crate::ui::downloads::{chapter_download_status, enqueue_chapters};
+use crate::ui::wrap_row;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -21,7 +27,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         &initial.source_name,
     )));
     let close_btn = gtk4::Button::builder()
-        .icon_name("window-close-symbolic")
+        .icon_name("kk-close-symbolic")
         .css_classes(["flat"])
         .tooltip_text("Close details pane")
         .build();
@@ -32,7 +38,10 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     header.pack_end(&close_btn);
     toolbar_view.add_top_bar(&header);
 
-    let scroll = gtk4::ScrolledWindow::builder().vexpand(true).build();
+    let scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .build();
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
     content.set_margin_start(16);
     content.set_margin_end(16);
@@ -53,23 +62,11 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
 
     // Top summary row
     let hero = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
-    let cover_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    cover_frame.set_size_request(156, 212);
-    cover_frame.set_hexpand(false);
-    cover_frame.set_vexpand(false);
-    cover_frame.set_halign(gtk4::Align::Start);
-    cover_frame.set_valign(gtk4::Align::Start);
-    cover_frame.set_overflow(gtk4::Overflow::Hidden);
-    cover_frame.add_css_class("manga-cover-frame");
-
-    let cover = gtk4::Picture::new();
-    cover.set_size_request(156, 212);
-    cover.set_content_fit(gtk4::ContentFit::Cover);
-    cover.set_can_shrink(true);
-    cover.add_css_class("manga-cover");
+    let (frame, cover) = cover_frame();
+    frame.set_halign(gtk4::Align::Start);
+    frame.set_valign(gtk4::Align::Start);
     load_cover_async(ctx, &initial, &cover);
-    cover_frame.append(&cover);
-    hero.append(&cover_frame);
+    hero.append(&frame);
 
     let meta = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     meta.set_hexpand(true);
@@ -77,6 +74,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     let title_lbl = gtk4::Label::new(Some(&initial.title));
     title_lbl.set_xalign(0.0);
     title_lbl.set_wrap(true);
+    title_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
     title_lbl.add_css_class("title-2");
     meta.append(&title_lbl);
 
@@ -86,16 +84,15 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         initial.status_label()
     )));
     sub_lbl.set_xalign(0.0);
+    sub_lbl.set_wrap(true);
     sub_lbl.add_css_class("dim-label");
     meta.append(&sub_lbl);
 
     let author_lbl = gtk4::Label::new(None);
     author_lbl.set_xalign(0.0);
     author_lbl.set_wrap(true);
+    author_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
     meta.append(&author_lbl);
-
-    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    actions.set_margin_top(6);
 
     let lib_btn = gtk4::Button::new();
     let update_lib_btn = {
@@ -120,21 +117,24 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         })
     };
     update_lib_btn();
-    actions.append(&lib_btn);
 
     let cat_btn = gtk4::Button::builder()
         .label("Categories")
-        .icon_name("folder-symbolic")
+        .icon_name("kk-categories-symbolic")
         .build();
-    actions.append(&cat_btn);
 
     let read_btn = gtk4::Button::builder()
         .label("Start Reading")
         .css_classes(["accent"])
         .sensitive(false)
         .build();
-    actions.append(&read_btn);
 
+    let actions = wrap_row(&[
+        lib_btn.upcast_ref(),
+        cat_btn.upcast_ref(),
+        read_btn.upcast_ref(),
+    ]);
+    actions.set_margin_top(6);
     meta.append(&actions);
     hero.append(&meta);
     content.append(&hero);
@@ -142,6 +142,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     let desc_lbl = gtk4::Label::new(None);
     desc_lbl.set_xalign(0.0);
     desc_lbl.set_wrap(true);
+    desc_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
     desc_lbl.set_selectable(true);
     content.append(&desc_lbl);
 
@@ -168,10 +169,11 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         .label("Download unread")
         .tooltip_text("Queue all unread chapters for offline reading")
         .build();
-    ch_header.append(&dl_unread_btn);
 
     let reverse_btn = gtk4::ToggleButton::with_label("Reverse order");
-    ch_header.append(&reverse_btn);
+    let ch_actions = wrap_row(&[dl_unread_btn.upcast_ref(), reverse_btn.upcast_ref()]);
+    ch_actions.set_halign(gtk4::Align::End);
+    ch_header.append(&ch_actions);
     content.append(&ch_header);
 
     let ch_spinner = gtk4::Spinner::new();
@@ -368,6 +370,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
             } else {
                 (0..list.len()).collect()
             };
+            let now = glib::DateTime::now_local().ok();
             for idx in indices {
                 let ch = &list[idx];
                 let progress = ctx_c
@@ -382,21 +385,34 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                     Some(ref p) => format!("Page {} / {}", p.page_index + 1, p.page_count.max(1)),
                     None => ch.scanlator.clone().unwrap_or_default(),
                 };
+                let released = now
+                    .as_ref()
+                    .and_then(|now| release_date(ch.date_upload, now));
+                let subtitle = match &released {
+                    Some((date, _)) if subtitle.is_empty() => date.clone(),
+                    Some((date, _)) => format!("{subtitle} · {date}"),
+                    None => subtitle,
+                };
                 let row = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(&ch.name))
                     .subtitle(glib::markup_escape_text(&subtitle))
                     .activatable(true)
                     .build();
+                if let Some((_, full)) = &released {
+                    row.set_tooltip_text(Some(full));
+                }
 
                 let dl_status = chapter_download_status(&ctx_c, &manga_key, &ch.url);
                 let (dl_icon, dl_tip) = match dl_status {
-                    Some(DownloadStatus::Done) => ("emblem-ok-symbolic", "Downloaded (offline)"),
-                    Some(DownloadStatus::Queued | DownloadStatus::Downloading) => {
-                        ("folder-download-symbolic", "Download in progress…")
+                    Some(DownloadStatus::Done) => {
+                        ("kk-downloaded-symbolic", "Downloaded (offline)")
                     }
-                    Some(DownloadStatus::Failed) => ("view-refresh-symbolic", "Retry download"),
+                    Some(DownloadStatus::Queued | DownloadStatus::Downloading) => {
+                        ("kk-downloading-symbolic", "Download in progress…")
+                    }
+                    Some(DownloadStatus::Failed) => ("kk-retry-symbolic", "Retry download"),
                     None => (
-                        "folder-download-symbolic",
+                        "kk-download-symbolic",
                         "Download chapter for offline reading",
                     ),
                 };
@@ -426,9 +442,9 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
 
                 let mark_btn = gtk4::Button::builder()
                     .icon_name(if is_completed {
-                        "object-select-symbolic"
+                        "kk-read-symbolic"
                     } else {
-                        "checkbox-symbolic"
+                        "kk-unread-symbolic"
                     })
                     .css_classes(["flat"])
                     .valign(gtk4::Align::Center)
@@ -474,12 +490,11 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 let ctx_open = ctx_c.clone();
                 let m_open = m_rc.borrow().clone();
                 let chs_open = list.clone();
-                let init_page = progress
-                    .filter(|p| !p.completed)
-                    .map(|p| p.page_index)
-                    .unwrap_or(0);
                 row.connect_activated(move |_| {
                     let mode = ctx_open.data.borrow().prefs.reader_mode;
+                    let init_page = chs_open.get(idx).map_or(0, |ch| {
+                        resume_page(&ctx_open.data.borrow(), &m_open.key(), &ch.url)
+                    });
                     ctx_open.open_reader(ReaderTarget {
                         manga: m_open.clone(),
                         chapters: chs_open.clone(),
@@ -493,6 +508,23 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         })
     };
     *render_slot.borrow_mut() = Some(Rc::clone(&render_chapters));
+    {
+        // Back from the reader: show the progress made there.
+        let render = Rc::downgrade(&render_chapters);
+        let chapters_rc = Rc::clone(&chapters_rc);
+        ch_list.connect_map(move |_| {
+            if chapters_rc.borrow().is_empty() {
+                return;
+            }
+            // Idle: rebuilding the rows while they are being mapped is not safe.
+            let render = render.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(render) = render.upgrade() {
+                    render();
+                }
+            });
+        });
+    }
 
     {
         let rev = Rc::clone(&reversed_rc);
@@ -576,19 +608,24 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         let sidecar = ctx.sidecar_client();
         let pkg = initial.package_name.clone();
         let src_id = initial.source_id.clone();
-        let url = initial.url.clone();
-        let title = initial.title.clone();
+        let mut manga = initial.clone();
         let ctx_done = ctx.clone();
         let m_rc = Rc::clone(&current_manga);
         let chs_rc = Rc::clone(&chapters_rc);
         let render = Rc::clone(&render_chapters);
         let ch_spinner_c = ch_spinner.clone();
         let read_btn_c = read_btn.clone();
+        let pane_weak = toolbar_view.downgrade();
+        let retry_manga = initial.clone();
 
         spawn_bg(
             move || {
-                let det = sidecar.details(&pkg, &src_id, &url, &title);
-                let chs = sidecar.chapters(&pkg, &src_id, &url, &title);
+                let mut det = sidecar.details(&pkg, &src_id, MangaRef::from(&manga));
+                if let Ok(det) = &mut det {
+                    det.memo = det.memo.take().or_else(|| manga.memo.take());
+                    manga.memo.clone_from(&det.memo);
+                }
+                let chs = sidecar.chapters(&pkg, &src_id, MangaRef::from(&manga));
                 (det, chs)
             },
             move |(det_res, ch_res)| {
@@ -598,6 +635,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                     let prev_cats = m_rc.borrow().category_ids.clone();
                     det.category_ids = prev_cats;
                     populate_meta(&det);
+                    ctx_done.remember_memo(&det);
                     *m_rc.borrow_mut() = det;
                 }
                 match ch_res {
@@ -607,7 +645,19 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                         render();
                     }
                     Err(err) => {
-                        ctx_done.toast(&format!("Chapters failed: {err}"));
+                        let ctx_retry = ctx_done.clone();
+                        let pane_weak = pane_weak.clone();
+                        let retry_manga = retry_manga.clone();
+                        browser_session::report_source_error(
+                            &ctx_done,
+                            "Chapters failed",
+                            &err,
+                            move || {
+                                if pane_weak.upgrade().is_some_and(|p| p.parent().is_some()) {
+                                    ctx_retry.open_details(retry_manga.clone());
+                                }
+                            },
+                        );
                     }
                 }
             },
@@ -615,4 +665,74 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     }
 
     ctx.show_details_pane(&toolbar_view);
+}
+
+/// The row text and tooltip for a chapter uploaded at `uploaded_ms` (unix
+/// milliseconds), in the time zone of `now`. `None` when the source gave no
+/// date (0) or one more than two days ahead.
+fn release_date(uploaded_ms: i64, now: &glib::DateTime) -> Option<(String, String)> {
+    /// Clock and time zone slack before a future date counts as wrong.
+    const FUTURE_SLACK_SECS: i64 = 2 * 86_400;
+
+    let secs = uploaded_ms / 1000;
+    if uploaded_ms <= 0 || secs > now.to_unix() + FUTURE_SLACK_SECS {
+        return None;
+    }
+    let uploaded = glib::DateTime::from_unix_utc(secs)
+        .ok()?
+        .to_timezone(&now.timezone())
+        .ok()?;
+    let short = match day_number(now)? - day_number(&uploaded)? {
+        i64::MIN..=0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        days @ 2..=7 => format!("{days} days ago"),
+        _ => uploaded.format("%-d %b %Y").ok()?.to_string(),
+    };
+    let full = uploaded.format("%-d %B %Y, %H:%M").ok()?.to_string();
+    Some((short, full))
+}
+
+/// Counts calendar days, so "yesterday" follows midnight and not 24 hours.
+fn day_number(date: &glib::DateTime) -> Option<i64> {
+    let (year, month, day) = date.ymd();
+    let midnight = glib::DateTime::from_utc(year, month, day, 0, 0, 0.0).ok()?;
+    Some(midnight.to_unix().div_euclid(86_400))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utc(year: i32, month: i32, day: i32, hour: i32) -> glib::DateTime {
+        glib::DateTime::from_utc(year, month, day, hour, 0, 0.0).expect("a valid test date")
+    }
+
+    #[test]
+    fn release_date_wording() {
+        let now = utc(2026, 12, 22, 1);
+        let short = |date: glib::DateTime| release_date(date.to_unix() * 1000, &now).map(|d| d.0);
+
+        assert_eq!(short(utc(2026, 12, 22, 0)).as_deref(), Some("today"));
+        assert_eq!(short(utc(2026, 12, 23, 0)).as_deref(), Some("today"));
+        // Two hours earlier, but on the previous calendar day.
+        assert_eq!(short(utc(2026, 12, 21, 23)).as_deref(), Some("yesterday"));
+        assert_eq!(short(utc(2026, 12, 20, 12)).as_deref(), Some("2 days ago"));
+        assert_eq!(short(utc(2026, 12, 15, 0)).as_deref(), Some("7 days ago"));
+        assert_eq!(short(utc(2026, 12, 14, 23)).as_deref(), Some("14 Dec 2026"));
+        assert_eq!(short(utc(2025, 1, 3, 0)).as_deref(), Some("3 Jan 2025"));
+        assert_eq!(short(utc(2027, 1, 1, 0)), None);
+        assert_eq!(release_date(0, &now), None);
+        assert_eq!(release_date(-1, &now), None);
+        assert_eq!(release_date(i64::MAX, &now), None);
+    }
+
+    #[test]
+    fn release_date_tooltip_has_date_and_time() {
+        let full = release_date(
+            utc(2026, 12, 21, 14).to_unix() * 1000,
+            &utc(2026, 12, 22, 1),
+        )
+        .map(|d| d.1);
+        assert_eq!(full.as_deref(), Some("21 December 2026, 14:00"));
+    }
 }

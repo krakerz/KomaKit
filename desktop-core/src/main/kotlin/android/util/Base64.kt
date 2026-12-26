@@ -81,6 +81,9 @@ object Log {
     @JvmStatic
     fun isLoggable(tag: String?, level: Int): Boolean = level >= minLevel
 
+    @JvmStatic
+    fun println(priority: Int, tag: String?, msg: String?): Int = log(priority, tag, msg, null)
+
     private fun log(level: Int, tag: String?, msg: String?, tr: Throwable?): Int {
         if (level < minLevel) return 0
         val lvl = when (level) {

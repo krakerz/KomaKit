@@ -60,3 +60,7 @@ fun prefetchWindow(pages: List<ReaderPage>, current: ReaderPage, size: Int): Lis
     if (start < 0) return emptyList()
     return pages.asSequence().drop(start + 1).filter { it !is InsertPage }.take(size).toList()
 }
+
+/** Whether an overlay plugin with [selectedCategoryIds] should auto-enable for [mangaCategoryIds]. */
+fun shouldAutoEnableForCategories(selectedCategoryIds: Set<String>, mangaCategoryIds: Set<String>): Boolean =
+    selectedCategoryIds.isEmpty() || mangaCategoryIds.any { it in selectedCategoryIds }

@@ -50,6 +50,7 @@ import eu.kanade.tachiyomi.ui.reader.plugin.pageContext
 import eu.kanade.tachiyomi.ui.reader.plugin.prefetchWindow
 import eu.kanade.tachiyomi.ui.reader.plugin.readBounds
 import eu.kanade.tachiyomi.ui.reader.plugin.sessionContext
+import eu.kanade.tachiyomi.ui.reader.plugin.shouldAutoEnableForCategories
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
@@ -81,6 +82,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
@@ -90,6 +92,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
+import rie_zel.komakit.plugin.api.model.ContentType
 import rie_zel.komakit.plugin.api.model.PageContext
 import rie_zel.komakit.plugin.api.model.ReadingSessionEvent
 import rie_zel.komakit.plugin.api.model.SessionContext
@@ -105,6 +108,8 @@ import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.decoder.ImageDecoder
+import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.GetMergedChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.UpdateChapter
@@ -144,6 +149,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val trackPreferences: TrackPreferences = Injekt.get(),
     private val trackChapter: TrackChapter = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
+    private val getCategories: GetCategories = Injekt.get(),
     private val getChaptersByMangaId: GetChaptersByMangaId = Injekt.get(),
     private val getNextChapters: GetNextChapters = Injekt.get(),
     private val upsertHistory: UpsertHistory = Injekt.get(),
@@ -178,7 +184,20 @@ class ReaderViewModel @JvmOverloads constructor(
             ).get() == SettingValue.Bool(true)
         },
     )
-    private val pluginActions = ReaderPluginActions(pluginHost::actionPlugins, viewModelScope, pluginOverlay::invalidatePlugin)
+    private val pluginActions = ReaderPluginActions(
+        handlesFor = pluginHost::actionPlugins,
+        scope = viewModelScope,
+        onPluginActionHandled = pluginOverlay::invalidatePlugin,
+        onToggleChanged = { pluginId, enabled ->
+            pluginOverlay.setPluginSuppressed(pluginId, !enabled)
+        },
+    )
+    private val activeContentType = MutableStateFlow(ContentType.MANGA)
+    private val autoEnableLock = Any()
+    private var allCategoryIds: Set<String>? = null
+    private var mangaCategoryIds: Set<String>? = null
+    private val evaluatedAutoEnablePlugins = mutableSetOf<String>()
+    private val pendingAutoEnableOnPlugins = mutableSetOf<String>()
 
     init {
         pluginOverlay.barState
@@ -187,8 +206,13 @@ class ReaderViewModel @JvmOverloads constructor(
         pluginActions.actions
             .onEach { list -> mutableState.update { it.copy(pluginActions = list) } }
             .launchIn(viewModelScope)
+        activeContentType
+            .flatMapLatest { pluginHost.overlayPlugins(it) }
+            .onEach { handles -> evaluatePluginAutoEnable(handles.map { it.id }) }
+            .launchIn(viewModelScope)
         if (manga != null) {
             val type = currentContentType()
+            activeContentType.value = type
             pluginOverlay.setContentType(type)
             pluginActions.setContentType(type)
         }
@@ -517,6 +541,24 @@ class ReaderViewModel @JvmOverloads constructor(
                     }
                     if (chapterId == -1L) chapterId = initialChapterId
 
+                    val existingCategoryIds = getCategories.await()
+                        .mapTo(HashSet()) { it.id.toString() }
+                        .apply { add(Category.UNCATEGORIZED_ID.toString()) }
+                    val categories = getCategories.await(manga.id)
+                        .map { it.id.toString() }
+                        .toSet()
+                        .ifEmpty { setOf(Category.UNCATEGORIZED_ID.toString()) }
+                    synchronized(autoEnableLock) {
+                        allCategoryIds = existingCategoryIds
+                        mangaCategoryIds = categories
+                    }
+                    val type = currentContentType()
+                    activeContentType.value = type
+                    pluginOverlay.setContentType(type)
+                    pluginActions.setContentType(type)
+                    val overlayPluginIds = pluginHost.overlayPlugins(type).first().map { it.id }
+                    evaluatePluginAutoEnable(overlayPluginIds)
+
                     val context = Injekt.get<Application>()
                     // val source = sourceManager.getOrStub(manga.source)
                     loader = ChapterLoader(
@@ -540,6 +582,7 @@ class ReaderViewModel @JvmOverloads constructor(
                         page,
                         // SY <--
                     )
+                    flushPendingAutoEnableOn()
                     Result.success(true)
                 } else {
                     // Unlikely but okay
@@ -726,6 +769,7 @@ class ReaderViewModel @JvmOverloads constructor(
             it.copy(viewer = viewer)
         }
         val type = currentContentType()
+        activeContentType.value = type
         pluginOverlay.setContentType(type)
         pluginActions.setContentType(type)
     }
@@ -1305,6 +1349,63 @@ class ReaderViewModel @JvmOverloads constructor(
     /** The merged overlay of all overlay plugins for [page]; collect it from the page's view. */
     fun pluginOverlayFor(page: ReaderPage): StateFlow<PageOverlayState> =
         pluginOverlay.overlay(page) { pluginPageContext(page, withBounds = true) }
+
+    private fun evaluatePluginAutoEnable(pluginIds: List<String>) {
+        val toSuppress = mutableListOf<String>()
+        val toUnsuppress = mutableListOf<String>()
+        val toPrune = mutableListOf<Pair<String, Set<String>>>()
+        val decisions = mutableListOf<Pair<String, Boolean>>()
+        synchronized(autoEnableLock) {
+            val categories = mangaCategoryIds
+            val validIds = allCategoryIds
+            for (id in pluginIds) {
+                if (id in evaluatedAutoEnablePlugins) continue
+                val rawAllowed = pluginHost.autoEnableCategories(id).get()
+                val allowed = if (validIds != null) {
+                    rawAllowed.intersect(validIds).also { pruned ->
+                        if (pruned != rawAllowed) toPrune.add(id to pruned)
+                    }
+                } else {
+                    rawAllowed
+                }
+                if (allowed.isEmpty()) {
+                    evaluatedAutoEnablePlugins.add(id)
+                    toUnsuppress.add(id)
+                    continue
+                }
+                if (categories == null) {
+                    toSuppress.add(id)
+                    continue
+                }
+                evaluatedAutoEnablePlugins.add(id)
+                val autoOn = shouldAutoEnableForCategories(allowed, categories)
+                if (autoOn) {
+                    toUnsuppress.add(id)
+                    pendingAutoEnableOnPlugins.add(id)
+                } else {
+                    toSuppress.add(id)
+                }
+                decisions.add(id to autoOn)
+            }
+        }
+        toPrune.forEach { (id, pruned) -> pluginHost.autoEnableCategories(id).set(pruned) }
+        toSuppress.forEach { pluginOverlay.setPluginSuppressed(it, true) }
+        toUnsuppress.forEach { pluginOverlay.setPluginSuppressed(it, false) }
+        decisions.forEach { (id, autoOn) ->
+            pluginActions.applyAutoEnable(id, autoOn) { currentSession(state.value.currentChapter) }
+        }
+    }
+
+    private fun flushPendingAutoEnableOn() {
+        val pending = synchronized(autoEnableLock) {
+            val copy = pendingAutoEnableOnPlugins.toList()
+            pendingAutoEnableOnPlugins.clear()
+            copy
+        }
+        pending.forEach { id ->
+            pluginActions.applyAutoEnable(id, true) { currentSession(state.value.currentChapter) }
+        }
+    }
 
     private fun currentContentType() = contentTypeFor(getMangaReadingMode())
 

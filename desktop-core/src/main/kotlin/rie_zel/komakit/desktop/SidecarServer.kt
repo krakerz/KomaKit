@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -34,10 +35,21 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import rie_zel.komakit.desktop.browser.SessionInfo
+import rie_zel.komakit.desktop.browser.SessionPurpose
 import rie_zel.komakit.desktop.extension.LoadedExtension
+import rie_zel.komakit.desktop.local.LocalSource
+import rie_zel.komakit.desktop.network.Challenge
+import rie_zel.komakit.desktop.network.ChallengeKind
+import rie_zel.komakit.desktop.network.ChallengeRequiredException
+import rie_zel.komakit.desktop.network.saveTo
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.PrintStream
 import kotlin.system.exitProcess
@@ -47,6 +59,8 @@ import kotlin.system.exitProcess
  * All log/println noise from extensions is redirected to stderr so stdout carries only JSON frames.
  */
 object SidecarServer {
+    private const val MAX_APK_BYTES = 200L * 1024 * 1024
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -54,7 +68,9 @@ object SidecarServer {
     }
 
     fun run(homeDir: File = DesktopRuntime.defaultHomeDir()) {
-        val protocolOut = System.out
+        // Explicit UTF-8: both streams follow the locale charset, but the Rust client reads UTF-8.
+        val protocolOut = PrintStream(FileOutputStream(FileDescriptor.out), false, Charsets.UTF_8)
+        System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, Charsets.UTF_8))
         // Extensions and compat shims may write to stdout; keep the RPC pipe clean.
         System.setOut(System.err)
 
@@ -70,33 +86,7 @@ object SidecarServer {
         val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
         while (true) {
             val line = reader.readLine() ?: break
-            if (line.isBlank()) continue
-            val req = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
-            val id = req["id"] ?: JsonNull
-            val method = req["method"]?.jsonPrimitive?.content.orEmpty()
-            val params = req["params"] as? JsonObject ?: JsonObject(emptyMap())
-
-            val response = try {
-                val result = runBlocking {
-                    dispatch(runtime, loadedByPkg, apkByPkg, method, params)
-                }
-                buildJsonObject {
-                    put("id", id)
-                    put("ok", true)
-                    put("result", result)
-                }
-            } catch (e: Throwable) {
-                val msg = generateSequence(e) { it.cause }
-                    .mapNotNull { it.message?.takeIf(String::isNotBlank) }
-                    .firstOrNull()
-                    ?: e.javaClass.simpleName
-                buildJsonObject {
-                    put("id", id)
-                    put("ok", false)
-                    put("error", "${e.javaClass.simpleName}: $msg")
-                }
-            }
-
+            val response = respond(runtime, loadedByPkg, apkByPkg, line) ?: continue
             synchronized(protocolOut) {
                 protocolOut.println(json.encodeToString(response))
                 protocolOut.flush()
@@ -107,7 +97,52 @@ object SidecarServer {
         exitProcess(0)
     }
 
-    private suspend fun dispatch(
+    /** The reply to one request line, or null for a line that is not a request. */
+    internal fun respond(
+        runtime: DesktopRuntime,
+        loadedByPkg: MutableMap<String, LoadedExtension>,
+        apkByPkg: MutableMap<String, File>,
+        line: String,
+    ): JsonObject? {
+        if (line.isBlank()) return null
+        val req = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null
+        val id = req["id"] ?: JsonNull
+        val method = req["method"]?.jsonPrimitive?.content.orEmpty()
+        val params = req["params"] as? JsonObject ?: JsonObject(emptyMap())
+
+        runtime.lastChallenge.set(null)
+        return try {
+            val result = runBlocking {
+                dispatch(runtime, loadedByPkg, apkByPkg, method, params)
+            }
+            buildJsonObject {
+                put("id", id)
+                put("ok", true)
+                put("result", result)
+            }
+        } catch (e: Throwable) {
+            val msg = generateSequence(e) { it.cause }
+                .mapNotNull { it.message?.takeIf(String::isNotBlank) }
+                .firstOrNull()
+                ?: e.javaClass.simpleName
+            // Limited, because an extension's exceptions may cause each other in a circle.
+            val challenge = generateSequence(e) { it.cause }.take(50)
+                .filterIsInstance<ChallengeRequiredException>().firstOrNull()?.challenge
+                ?: runtime.lastChallenge.get()
+            buildJsonObject {
+                put("id", id)
+                put("ok", false)
+                if (challenge == null) {
+                    put("error", "${e.javaClass.simpleName}: $msg")
+                } else {
+                    put("error", ChallengeRequiredException(challenge).message)
+                    put("challenge", challengeJson(challenge))
+                }
+            }
+        }
+    }
+
+    internal suspend fun dispatch(
         runtime: DesktopRuntime,
         loadedByPkg: MutableMap<String, LoadedExtension>,
         apkByPkg: MutableMap<String, File>,
@@ -122,14 +157,16 @@ object SidecarServer {
         }
 
         "ext.list" -> buildJsonArray {
-            val installed = runtime.installer.listInstalled()
-            val seen = HashSet<String>()
+            add(localExtensionJson(runtime.localSource))
+            val installed = runtime.installer.listInstalled().filter { it.packageName != LocalSource.PACKAGE_NAME }
+            val seen = hashSetOf(LocalSource.PACKAGE_NAME)
             for (meta in installed) {
                 seen += meta.packageName
                 val apkFile = runtime.installer.getInstalledApkFile(meta.packageName)
                 if (apkFile != null) apkByPkg[meta.packageName] = apkFile
                 val loaded = loadedByPkg[meta.packageName]
-                add(extensionJson(meta.packageName, meta.label, meta.versionName, meta.versionCode, apkFile?.absolutePath, loaded))
+                val isNsfw = loaded?.isNsfw ?: runtime.installer.isNsfw(meta)
+                add(extensionJson(meta.packageName, meta.label, meta.versionName, meta.versionCode, apkFile?.absolutePath, loaded, isNsfw))
             }
             // Also include any APKs loaded directly from disk without installing.
             for ((pkg, loaded) in loadedByPkg) {
@@ -143,11 +180,12 @@ object SidecarServer {
         "ext.install" -> {
             val apkPath = params.reqStr("apkPath")
             val apkFile = File(apkPath)
-            val meta = runtime.installer.install(apkFile)
+            val meta = runtime.installer.install(apkFile) {
+                requireNotBuiltIn(it.packageName)
+                unload(runtime, loadedByPkg, it.packageName)
+            }
             val installedFile = runtime.installer.getInstalledApkFile(meta.packageName) ?: apkFile
             apkByPkg[meta.packageName] = installedFile
-            runtime.invalidateExtension(installedFile)
-            loadedByPkg.remove(meta.packageName)
             buildJsonObject {
                 put("packageName", meta.packageName)
                 put("label", meta.label)
@@ -161,19 +199,23 @@ object SidecarServer {
         "ext.install_url" -> {
             val url = params.reqStr("url")
             val fileName = params.optStr("fileName") ?: "extension.apk"
+            requireSecureUrl(url.toHttpUrlOrNull() ?: error("Invalid download URL: $url"))
             val tmpDir = File(runtime.homeDir, "downloads").apply { mkdirs() }
             val tmpFile = File(tmpDir, fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
             val req = Request.Builder().url(url).build()
             runtime.networkHelper.client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("Download failed: HTTP ${resp.code} for $url")
-                tmpFile.writeBytes(resp.body.bytes())
+                // A redirect can leave https.
+                requireSecureUrl(resp.request.url)
+                resp.body.saveTo(tmpFile, MAX_APK_BYTES)
             }
             try {
-                val meta = runtime.installer.install(tmpFile)
+                val meta = runtime.installer.install(tmpFile) {
+                    requireNotBuiltIn(it.packageName)
+                    unload(runtime, loadedByPkg, it.packageName)
+                }
                 val installedFile = runtime.installer.getInstalledApkFile(meta.packageName) ?: tmpFile
                 apkByPkg[meta.packageName] = installedFile
-                runtime.invalidateExtension(installedFile)
-                loadedByPkg.remove(meta.packageName)
                 buildJsonObject {
                     put("packageName", meta.packageName)
                     put("label", meta.label)
@@ -188,8 +230,9 @@ object SidecarServer {
 
         "ext.uninstall" -> {
             val pkg = params.reqStr("packageName")
-            apkByPkg.remove(pkg)?.let { runtime.invalidateExtension(it) }
-            loadedByPkg.remove(pkg)
+            requireNotBuiltIn(pkg)
+            unload(runtime, loadedByPkg, pkg)
+            apkByPkg.remove(pkg)
             val ok = runtime.installer.uninstall(pkg)
             buildJsonObject { put("removed", ok) }
         }
@@ -197,36 +240,35 @@ object SidecarServer {
         "ext.load" -> {
             val apkPath = params.optStr("apkPath")
             val pkg = params.optStr("packageName")
-            val file = when {
-                apkPath != null -> File(apkPath)
-                pkg != null -> apkByPkg[pkg] ?: runtime.installer.getInstalledApkFile(pkg)
-                    ?: error("Extension not installed: $pkg")
-                else -> error("apkPath or packageName required")
+            if (apkPath == null && pkg == LocalSource.PACKAGE_NAME) {
+                localExtensionJson(runtime.localSource)
+            } else {
+                val file = when {
+                    apkPath != null -> File(apkPath)
+                    pkg != null -> apkByPkg[pkg] ?: runtime.installer.getInstalledApkFile(pkg)
+                        ?: error("Extension not installed: $pkg")
+                    else -> error("apkPath or packageName required")
+                }
+                val loaded = runtime.getOrLoadExtension(file)
+                remember(runtime, loadedByPkg, apkByPkg, loaded, file)
+                val m = loaded.metadata
+                extensionJson(m.packageName, m.label, m.versionName, m.versionCode, file.absolutePath, loaded)
             }
-            val loaded = runtime.getOrLoadExtension(file)
-            loadedByPkg[loaded.metadata.packageName] = loaded
-            apkByPkg[loaded.metadata.packageName] = file
-            val m = loaded.metadata
-            extensionJson(m.packageName, m.label, m.versionName, m.versionCode, file.absolutePath, loaded)
         }
 
         "ext.load_dir" -> {
             val dir = File(params.reqStr("dirPath"))
             if (!dir.isDirectory) error("Directory not found: ${dir.absolutePath}")
             val loadedArr = buildJsonArray {
-                var okCount = 0
-                var failCount = 0
                 dir.listFiles { f -> f.isFile && f.extension == "apk" }
                     ?.sortedBy { it.name }
                     ?.forEach { apk ->
                         runCatching {
                             val loaded = runtime.getOrLoadExtension(apk)
-                            loadedByPkg[loaded.metadata.packageName] = loaded
-                            apkByPkg[loaded.metadata.packageName] = apk
+                            remember(runtime, loadedByPkg, apkByPkg, loaded, apk)
                             val m = loaded.metadata
                             add(extensionJson(m.packageName, m.label, m.versionName, m.versionCode, apk.absolutePath, loaded))
-                            okCount++
-                        }.onFailure { failCount++ }
+                        }.onFailure { System.err.println("ext.load_dir: ${apk.name}: $it") }
                     }
             }
             loadedArr
@@ -250,14 +292,9 @@ object SidecarServer {
             val (pkg, source) = resolveCatalogueSource(runtime, loadedByPkg, apkByPkg, params)
             val query = params.optStr("query").orEmpty()
             val page = params.optInt("page") ?: 1
-            val filtersArr = params["filters"] as? JsonArray
-            val filters = if (filtersArr != null && filtersArr.isNotEmpty()) {
-                val list = runCatching { source.getFilterList() }.getOrElse { FilterList() }
-                applyFiltersJson(list, filtersArr)
-                list
-            } else {
-                FilterList()
-            }
+            // Always the source's own list: extensions look up their filters in it.
+            val filters = runCatching { source.getFilterList() }.getOrElse { FilterList() }
+            (params["filters"] as? JsonArray)?.let { applyFiltersJson(filters, it) }
             val res = source.getSearchManga(page, query, filters)
             mangasPageJson(pkg, source, res.mangas, res.hasNextPage)
         }
@@ -335,22 +372,14 @@ object SidecarServer {
 
         "ext.details" -> {
             val (pkg, source) = resolveSource(runtime, loadedByPkg, apkByPkg, params)
-            val url = params.reqStr("mangaUrl")
-            val req = SManga.create().apply {
-                this.url = url
-                title = params.optStr("title").orEmpty()
-            }
+            val req = mangaRequest(params)
             val update = source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false)
             mangaJson(pkg, source, update.manga ?: req)
         }
 
         "ext.chapters" -> {
             val (_, source) = resolveSource(runtime, loadedByPkg, apkByPkg, params)
-            val url = params.reqStr("mangaUrl")
-            val req = SManga.create().apply {
-                this.url = url
-                title = params.optStr("title").orEmpty()
-            }
+            val req = mangaRequest(params)
             val update = source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true)
             val chapters = update.chapters.orEmpty()
             buildJsonArray {
@@ -364,21 +393,20 @@ object SidecarServer {
             val memoObj = params["memo"] as? JsonObject
             val ch = SChapter.create().apply {
                 url = chapterUrl
+                // lateinit in SChapterImpl, and some extensions read it
+                name = params.optStr("name").orEmpty()
                 if (memoObj != null) memo = memoObj
             }
             val pages = source.getPageList(ch)
             buildJsonArray {
                 pages.forEach { page ->
-                    val resolved = if (page.imageUrl.isNullOrBlank() && source is HttpSource) {
-                        runCatching { source.getImageUrl(page) }.getOrNull() ?: page.url
-                    } else {
-                        page.imageUrl ?: page.url
-                    }
+                    // Without an address ext.fetch_image looks it up, so the first page needn't wait for all others.
+                    val imageUrl = page.imageUrl.orEmpty().ifBlank { if (source is HttpSource) "" else page.url }
                     add(
                         buildJsonObject {
                             put("index", page.index)
                             put("url", page.url)
-                            put("imageUrl", resolved)
+                            put("imageUrl", imageUrl)
                         },
                     )
                 }
@@ -386,19 +414,26 @@ object SidecarServer {
         }
 
         "ext.fetch_image" -> {
-            val url = params.reqStr("url")
-            val cacheKey = params.optStr("cacheKey") ?: url.hashCode().toString()
+            val url = params.optStr("url").orEmpty()
+            val cacheKey = params.optStr("cacheKey") ?: url
+            val page = (params["page"] as? JsonObject)?.let {
+                Page(it.optInt("index") ?: 0, it.optStr("url").orEmpty(), url.ifBlank { null })
+            }
             val pkg = params.optStr("packageName")
             val sourceId = params.optLong("sourceId")
+            // resolveSource lazy-loads, so a respawned sidecar still sends the source's headers.
+            // Failing to resolve must not fail the image.
             val source = if (pkg != null && sourceId != null) {
-                loadedByPkg[pkg]?.sources?.firstOrNull { it.id == sourceId }
+                runCatching { resolveSource(runtime, loadedByPkg, apkByPkg, params).second }.getOrNull()
             } else {
                 null
             }
-            val bytes = runtime.fetchImageBytes(url, source = source, cacheKey = cacheKey)
-            val safeName = cacheKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val file = File(runtime.coverCacheDir, safeName)
-            if (!file.isFile || file.length() == 0L) file.writeBytes(bytes)
+            val file = if (url.startsWith("file:", ignoreCase = true)) {
+                require(pkg == LocalSource.PACKAGE_NAME) { "Refusing file url for $pkg: $url" }
+                runtime.localSource.resolveImage(url)
+            } else {
+                runtime.fetchImage(url, source = source, cacheKey = cacheKey, page = page)
+            }
             buildJsonObject {
                 put("path", file.absolutePath)
                 put("size", file.length())
@@ -437,12 +472,75 @@ object SidecarServer {
             }
         }
 
+        "local.get_dir" -> localDirJson(runtime.localSource)
+
+        "local.set_dir" -> {
+            runtime.localSource.setFolder(params.optStr("path"))
+            localDirJson(runtime.localSource)
+        }
+
+        "browser.status" -> browserStatusJson(runtime)
+
+        "browser.set_path" -> {
+            runtime.browserHost.locator.setConfiguredPath(params.optStr("path"))
+            browserStatusJson(runtime)
+        }
+
+        "browser.open" -> {
+            val url = params.reqStr("url")
+            val purpose = params.reqStr("purpose")
+            val kind = params.optStr("kind")
+            sessionJson(
+                runtime.browserSessions.open(
+                    // Only parses http and https.
+                    url.toHttpUrlOrNull() ?: error("Not a web address: $url"),
+                    SessionPurpose.entries.find { it.name.lowercase() == purpose } ?: error("Unknown purpose: $purpose"),
+                    kind?.let { name ->
+                        ChallengeKind.entries.find { it.name.lowercase() == name } ?: error("Unknown challenge kind: $name")
+                    },
+                ),
+            )
+        }
+
+        "browser.finish" -> {
+            val id = params.optLong("id") ?: error("Missing parameter 'id'")
+            sessionJson(runtime.browserSessions.finish(id) ?: error("No browser session $id"))
+        }
+
+        "browser.cancel" -> {
+            val id = params.optLong("id") ?: error("Missing parameter 'id'")
+            sessionJson(runtime.browserSessions.cancel(id) ?: error("No browser session $id"))
+        }
+
         "cache.clear" -> {
             val removed = runtime.clearCoverCache()
             buildJsonObject { put("removedBytes", removed) }
         }
 
         else -> error("Unknown sidecar method: $method")
+    }
+
+    private fun unload(runtime: DesktopRuntime, loadedByPkg: MutableMap<String, LoadedExtension>, pkg: String) {
+        loadedByPkg.remove(pkg)?.let(runtime::dropExtension)
+    }
+
+    private fun remember(
+        runtime: DesktopRuntime,
+        loadedByPkg: MutableMap<String, LoadedExtension>,
+        apkByPkg: MutableMap<String, File>,
+        loaded: LoadedExtension,
+        apk: File,
+    ) {
+        val pkg = loaded.metadata.packageName
+        val old = loadedByPkg.put(pkg, loaded)
+        if (old != null && old !== loaded) runtime.dropExtension(old)
+        apkByPkg[pkg] = apk
+    }
+
+    private fun requireSecureUrl(url: HttpUrl) {
+        require(url.isHttps || url.host == "localhost" || url.host == "127.0.0.1") {
+            "Refusing to download an extension over plain http, use https: $url"
+        }
     }
 
     private fun resolveSource(
@@ -453,13 +551,14 @@ object SidecarServer {
     ): Pair<String, Source> {
         val pkg = params.reqStr("packageName")
         val sourceId = params.optLong("sourceId")
+        if (pkg == LocalSource.PACKAGE_NAME) {
+            require(sourceId == null || sourceId == LocalSource.ID) { "Source $sourceId not found in $pkg" }
+            return pkg to runtime.localSource
+        }
         val loaded = loadedByPkg[pkg] ?: run {
             val file = apkByPkg[pkg] ?: runtime.installer.getInstalledApkFile(pkg)
                 ?: error("Extension not loaded or installed: $pkg")
-            runtime.getOrLoadExtension(file).also {
-                loadedByPkg[pkg] = it
-                apkByPkg[pkg] = file
-            }
+            runtime.getOrLoadExtension(file).also { remember(runtime, loadedByPkg, apkByPkg, it, file) }
         }
         val source = if (sourceId != null) {
             loaded.sources.firstOrNull { it.id == sourceId }
@@ -480,6 +579,63 @@ object SidecarServer {
         return pkg to cat
     }
 
+    private fun requireNotBuiltIn(pkg: String) {
+        require(pkg != LocalSource.PACKAGE_NAME) { "${LocalSource.NAME} is built in and cannot be changed" }
+    }
+
+    private fun localDirJson(local: LocalSource): JsonObject {
+        val (dir, isDefault) = local.folder()
+        return buildJsonObject {
+            put("path", dir.absolutePath)
+            put("isDefault", isDefault)
+        }
+    }
+
+    private fun challengeJson(challenge: Challenge): JsonObject = buildJsonObject {
+        put("url", challenge.url.toString())
+        put("host", challenge.url.host)
+        put("kind", challenge.kind.name.lowercase())
+    }
+
+    private fun browserStatusJson(runtime: DesktopRuntime): JsonObject {
+        val locator = runtime.browserHost.locator
+        val found = runCatching { locator.find() }
+        return buildJsonObject {
+            put(
+                "browser",
+                found.getOrNull()?.let { browser ->
+                    buildJsonObject {
+                        put("name", browser.name)
+                        put("path", browser.executable.absolutePath)
+                    }
+                } ?: JsonNull,
+            )
+            put("configuredPath", runCatching { locator.configuredPath() }.getOrNull())
+            put("error", found.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+            put("session", runtime.browserSessions.current()?.let(::sessionJson) ?: JsonNull)
+        }
+    }
+
+    private fun sessionJson(session: SessionInfo): JsonObject = buildJsonObject {
+        put("id", session.id)
+        put("state", session.state.name.lowercase())
+        put("url", session.url)
+        put("host", session.host)
+        put("purpose", session.purpose.name.lowercase())
+        put("finishesItself", session.finishesItself)
+        put("error", session.error)
+    }
+
+    private fun localExtensionJson(local: LocalSource): JsonObject = extensionJson(
+        LocalSource.PACKAGE_NAME,
+        LocalSource.NAME,
+        versionName = "1.0",
+        versionCode = 1L,
+        apkPath = null,
+        loaded = null,
+        builtInSources = listOf(local),
+    )
+
     private fun extensionJson(
         packageName: String,
         label: String,
@@ -487,18 +643,21 @@ object SidecarServer {
         versionCode: Long,
         apkPath: String?,
         loaded: LoadedExtension?,
+        isNsfw: Boolean = loaded?.isNsfw ?: false,
+        builtInSources: List<Source>? = null,
     ): JsonObject = buildJsonObject {
         put("packageName", packageName)
         put("label", label)
         put("versionName", versionName)
         put("versionCode", versionCode)
         if (apkPath != null) put("apkPath", apkPath)
-        put("loaded", loaded != null)
-        put("isNsfw", loaded?.isNsfw ?: false)
+        put("loaded", loaded != null || builtInSources != null)
+        put("builtIn", builtInSources != null)
+        put("isNsfw", isNsfw)
         put(
             "sources",
             buildJsonArray {
-                loaded?.sources?.forEach { src ->
+                (builtInSources ?: loaded?.sources)?.forEach { src ->
                     add(
                         buildJsonObject {
                             put("id", src.id.toString())
@@ -506,6 +665,10 @@ object SidecarServer {
                             put("lang", src.lang)
                             put("supportsLatest", (src as? CatalogueSource)?.supportsLatest ?: false)
                             put("isConfigurable", src is ConfigurableSource)
+                            // An extension's getter may throw.
+                            runCatching { (src as? HttpSource)?.baseUrl }.getOrNull()
+                                ?.takeIf { it.toHttpUrlOrNull() != null }
+                                ?.let { put("homeUrl", it) }
                         },
                     )
                 }
@@ -524,6 +687,13 @@ object SidecarServer {
             )
         }
 
+    /** The title a request is about, with the memo the source gave it earlier. */
+    private fun mangaRequest(params: JsonObject): SManga = SManga.create().apply {
+        url = params.reqStr("mangaUrl")
+        title = params.optStr("title").orEmpty()
+        (params["memo"] as? JsonObject)?.let { memo = it }
+    }
+
     private fun mangaJson(pkg: String, source: Source, m: SManga): JsonObject = buildJsonObject {
         put("packageName", pkg)
         put("sourceId", source.id.toString())
@@ -536,6 +706,7 @@ object SidecarServer {
         m.description?.let { put("description", it) }
         m.genre?.let { put("genre", it) }
         put("status", m.status)
+        if (m.memo.isNotEmpty()) put("memo", m.memo)
     }
 
     private fun chapterJson(c: SChapter): JsonObject = buildJsonObject {

@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.0] — 2026-12-22
+
+### Added
+- Desktop app for Linux and Windows (GTK) that runs the same extension and plugin APKs as the phone
+- Desktop: library, Browse, global search and extension repositories
+- Desktop: reader with webtoon mode, downloads, history, updates and statistics
+- Desktop: covers in Browse and Library use the full window width, and Browse no longer repeats the source name under each title
+- Desktop: local source for folders, .cbz files and loose images
+- Desktop: chapter release dates
+- Desktop: 18+ tag on extensions and sources
+- Desktop: search in the source list
+- Desktop: support for extensions that draw text pages, unscramble WebP pages or use Android dialogs and input fields
+- Desktop: support for extensions that load a page in a WebView, run JavaScript or deliver chapters as PDF
+- Desktop: when a site wants to check your browser, KomaKit opens the check in a browser window and then loads the page (needs Chromium, Chrome, Edge, Brave, Vivaldi or Opera)
+- Desktop: "Open site in browser" for sources that need a login
+- Per-plugin "Auto-enable categories" setting for reader overlay plugins (empty = all categories; outside selected categories the button stays visible and starts off)
+
 ## [0.5.1] — 2026-12-15
 
 ### Fixed

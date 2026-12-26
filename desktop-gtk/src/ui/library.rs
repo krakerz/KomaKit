@@ -1,7 +1,8 @@
 //! Library view with category filter tabs, search, sorting, and cover grid.
 
-use crate::app::{AppCtx, RefreshSlot, Route, build_manga_card};
+use crate::app::{AppCtx, RefreshSlot, Route, SourceLine, build_manga_card};
 use crate::model::LibrarySort;
+use crate::ui::cover_grid::cover_grid;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
@@ -46,7 +47,7 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
     toolbar.append(&sort_dropdown);
 
     let cats_btn = gtk4::Button::builder()
-        .icon_name("folder-symbolic")
+        .icon_name("kk-categories-symbolic")
         .tooltip_text("Manage categories")
         .build();
     let ctx_cats = ctx.clone();
@@ -67,26 +68,10 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
     cat_scroll.set_child(Some(&cat_bar));
     root.append(&cat_scroll);
 
-    let grid_scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-    let flow = gtk4::FlowBox::new();
-    flow.set_selection_mode(gtk4::SelectionMode::None);
-    flow.set_homogeneous(false);
-    flow.set_activate_on_single_click(false);
-    flow.set_row_spacing(12);
-    flow.set_column_spacing(12);
-    flow.set_margin_start(16);
-    flow.set_margin_end(16);
-    flow.set_margin_bottom(16);
-    flow.set_halign(gtk4::Align::Start);
-    flow.set_valign(gtk4::Align::Start);
-    flow.set_min_children_per_line(1);
-    flow.set_max_children_per_line(12);
+    let (grid_scroll, grid) = cover_grid();
 
     let empty = adw::StatusPage::builder()
-        .icon_name("user-bookmarks-symbolic")
+        .icon_name("kk-library-symbolic")
         .title("Your library is empty")
         .description("Browse sources or add an extension repository to start reading.")
         .vexpand(true)
@@ -103,7 +88,6 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
     let stack = gtk4::Stack::new();
     stack.add_named(&grid_scroll, Some("grid"));
     stack.add_named(&empty, Some("empty"));
-    grid_scroll.set_child(Some(&flow));
     root.append(&stack);
 
     // Selected category: None = All, Some(0) = Uncategorized, Some(id) = Category id
@@ -113,7 +97,7 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
     let refresh_impl: RefreshSlot = Rc::new(RefCell::new(None));
     let ctx_r = ctx.clone();
     let cat_bar_r = cat_bar.clone();
-    let flow_r = flow.clone();
+    let grid_r = grid.clone();
     let stack_r = stack.clone();
     let selected_cat_r = Rc::clone(&selected_cat);
     let query_r = Rc::clone(&query_rc);
@@ -205,20 +189,15 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
             }
         }
 
-        while let Some(child) = flow_r.first_child() {
-            flow_r.remove(&child);
+        while let Some(child) = grid_r.first_child() {
+            grid_r.remove(&child);
         }
         if items.is_empty() {
             stack_r.set_visible_child_name("empty");
         } else {
             stack_r.set_visible_child_name("grid");
             for manga in &items {
-                let card = build_manga_card(&ctx_r, manga);
-                let cell = gtk4::FlowBoxChild::new();
-                cell.set_halign(gtk4::Align::Start);
-                cell.set_valign(gtk4::Align::Start);
-                cell.set_child(Some(&card));
-                flow_r.insert(&cell, -1);
+                grid_r.append(&build_manga_card(&ctx_r, manga, SourceLine::Shown));
             }
         }
     });

@@ -6,8 +6,8 @@ import android.content.Context
 import android.webkit.CookieManager
 import okhttp3.Cache
 import okhttp3.OkHttpClient
-import rie_zel.komakit.desktop.network.CloudflareChallengeSolver
-import rie_zel.komakit.desktop.network.CloudflareException
+import rie_zel.komakit.desktop.network.Challenge
+import rie_zel.komakit.desktop.network.ClearanceUserAgentInterceptor
 import rie_zel.komakit.desktop.network.SharedCookieStore
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -18,9 +18,7 @@ open class NetworkHelper(
     context: Context,
     val cookieStore: SharedCookieStore = SharedCookieStore(File(context.getFilesDir(), "cookies.json")),
     private val userAgent: String = DEFAULT_USER_AGENT,
-    solver: CloudflareChallengeSolver = CloudflareChallengeSolver { url, _, _ ->
-        throw CloudflareException("Interactive Cloudflare solver not configured for ${url.host}")
-    },
+    private val onChallenge: (Challenge) -> Unit = {},
 ) {
     init {
         CookieManager.install(cookieStore.asCookieManager())
@@ -37,7 +35,8 @@ open class NetworkHelper(
             .cache(Cache(File(context.getCacheDir(), "network_cache"), 10L * 1024 * 1024))
             .addInterceptor(eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor())
             .addInterceptor(eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor(::defaultUserAgentProvider))
-            .addInterceptor(eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor(cookieStore, ::defaultUserAgentProvider, solver))
+            .addInterceptor(eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor(onChallenge))
+            .addNetworkInterceptor(ClearanceUserAgentInterceptor(cookieStore))
             .build()
     }
 
@@ -46,7 +45,11 @@ open class NetworkHelper(
     fun defaultUserAgentProvider(): String = userAgent
 
     companion object {
+        /**
+         * The Android app's default (`NetworkPreferences`): some sites send a desktop browser another page, and extensions
+         * are written for the one a phone gets.
+         */
         const val DEFAULT_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36"
     }
 }

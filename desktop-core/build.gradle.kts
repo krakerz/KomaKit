@@ -5,8 +5,13 @@ plugins {
     application
 }
 
+// quickjs-kt loads its bundled library, but looks for one named quickjs on the system's library path first.
+val nativeLibraryArgs = listOf("--enable-native-access=ALL-UNNAMED", "-Djava.library.path=none")
+
 application {
     mainClass.set("rie_zel.komakit.desktop.MainKt")
+    // After an OOM the sidecar's state is suspect; the client respawns a dead one and reloads its extensions.
+    applicationDefaultJvmArgs = listOf("-Xmx1g", "-XX:+ExitOnOutOfMemoryError") + nativeLibraryArgs
 }
 
 kotlin {
@@ -61,6 +66,10 @@ dependencies {
     implementation(libs.rxJava)
     implementation(libs.injekt)
     implementation(libs.kotlin.reflect)
+    implementation(libs.twelvemonkeys.imageio.jpeg)
+    implementation(libs.twelvemonkeys.imageio.webp)
+    implementation(libs.quickjs.desktop)
+    implementation(libs.pdfbox)
 
     // APK manifest / resource parsing (pure JVM)
     implementation("net.dongliu:apk-parser:2.6.10")
@@ -82,6 +91,31 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
+// The client starts java with this file on Windows (`java_command` in desktop-gtk/src/sidecar.rs says why).
+val sidecarArgs = tasks.register("sidecarArgs") {
+    val jars = files(tasks.jar, configurations.runtimeClasspath)
+    val options = application.applicationDefaultJvmArgs.toList()
+    val main = application.mainClass
+    val output = layout.buildDirectory.file("sidecar/desktop-core.args")
+    inputs.files(jars)
+    inputs.property("options", options)
+    inputs.property("main", main)
+    outputs.file(output)
+    doLast {
+        val classPath = jars.joinToString(";") { "lib/${it.name}" }
+        output.get().asFile.writeText((options + listOf("-classpath", classPath, main.get())).joinToString("\n"))
+    }
+}
+
+distributions {
+    main {
+        contents {
+            from(sidecarArgs) { into("bin") }
+        }
+    }
+}
+
 tasks.test {
     useJUnitPlatform()
+    jvmArgs(nativeLibraryArgs)
 }

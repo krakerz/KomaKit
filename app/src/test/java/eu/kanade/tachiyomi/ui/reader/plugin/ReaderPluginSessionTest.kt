@@ -47,4 +47,14 @@ class ReaderPluginSessionTest {
 
         prefetchWindow(withInsert, pages[0], 3) shouldBe listOf(parent, pages[2], pages[3])
     }
+
+    @Test
+    fun `shouldAutoEnableForCategories handles empty, matching, non-matching and uncategorized`() {
+        shouldAutoEnableForCategories(emptySet(), setOf("1")) shouldBe true
+        shouldAutoEnableForCategories(emptySet(), setOf("0")) shouldBe true
+        shouldAutoEnableForCategories(setOf("1", "2"), setOf("2", "3")) shouldBe true
+        shouldAutoEnableForCategories(setOf("1", "2"), setOf("3")) shouldBe false
+        shouldAutoEnableForCategories(setOf("0"), setOf("0")) shouldBe true
+        shouldAutoEnableForCategories(setOf("1"), setOf("0")) shouldBe false
+    }
 }
