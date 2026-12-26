@@ -89,11 +89,11 @@ class WebViewPages(
     }
 
     override fun close() {
-        synchronized(lock) {
+        val open = synchronized(lock) {
             closed = true
             timer.shutdownNow()
+            pages.toList()
         }
-        val open = pages.toList()
         open.forEach { it.close() }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLOSE_WAIT_SECONDS)
         open.forEach { it.awaitClosed(deadline - System.nanoTime()) }

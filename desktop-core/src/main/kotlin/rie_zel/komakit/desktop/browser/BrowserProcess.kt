@@ -50,7 +50,8 @@ class BrowserProcess private constructor(
         cdp.close()
         // Ends the watchdog's stdin, so it kills a browser that is still there.
         runCatching { process.outputStream.close() }
-        terminate(handles)
+        val allHandles = (handles + tree(process.toHandle())).distinctBy { it.pid() }
+        terminate(allHandles)
         pidFile.delete()
     }
 
