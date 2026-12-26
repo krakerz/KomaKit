@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
 import rie_zel.komakit.desktop.network.SharedCookieStore
 import rie_zel.komakit.desktop.network.StoredCookie
 import java.io.File
@@ -43,8 +42,7 @@ fun main(args: Array<String>) {
 
 class BrowserEngineTest {
 
-    @TempDir
-    lateinit var tempDir: File
+    private lateinit var tempDir: File
 
     private lateinit var server: HttpServer
     private val requests = ConcurrentHashMap<String, Map<String, String>>()
@@ -53,6 +51,7 @@ class BrowserEngineTest {
 
     @BeforeEach
     fun setUp() {
+        tempDir = createBrowserTestTempDir("komakit-browser-engine-")
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
             val uri = exchange.requestURI
@@ -72,6 +71,7 @@ class BrowserEngineTest {
         hosts.forEach { it.close() }
         server.stop(0)
         await("browser processes to end") { browserPids().isEmpty() }
+        if (::tempDir.isInitialized) deleteBrowserTestTempDir(tempDir)
     }
 
     private fun url(path: String) = "http://127.0.0.1:${server.address.port}$path"
@@ -220,8 +220,9 @@ class BrowserEngineTest {
         assertEquals(2, host.openLeases(BrowserMode.HEADLESS))
 
         val root = first.browser.process.toHandle()
-        (root.descendants().use { it.toList() } + root).forEach { it.destroyForcibly() }
-        await("the browser to die") { !first.browser.isAlive }
+        val handles = root.descendants().use { it.toList() } + root
+        handles.forEach { it.destroyForcibly() }
+        await("the browser to die") { !first.browser.isAlive && handles.none { it.isAlive } }
         val third = host.acquire(BrowserMode.HEADLESS)
         assertNotEquals(first.browser.debugPort, third.browser.debugPort)
         third.browser.cdp.call("Browser.getVersion")

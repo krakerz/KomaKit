@@ -30,7 +30,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
 import rie_zel.komakit.desktop.network.SharedCookieStore
 import java.io.File
 import java.io.IOException
@@ -46,8 +45,7 @@ import java.util.concurrent.TimeUnit
 
 /** Real invisible pages against a local server, used the way extensions use them. */
 class WebViewTest {
-    @TempDir
-    lateinit var tempDir: File
+    private lateinit var tempDir: File
 
     private lateinit var server: HttpServer
     private lateinit var host: BrowserHost
@@ -66,6 +64,7 @@ class WebViewTest {
 
     @BeforeEach
     fun setUp() {
+        tempDir = createBrowserTestTempDir("komakit-webview-")
         val home = File(tempDir, "home")
         assumeTrue(runCatching { BrowserLocator(home).find() }.isSuccess, "no browser installed")
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -96,12 +95,16 @@ class WebViewTest {
 
     @AfterEach
     fun tearDown() {
-        if (!::pages.isInitialized) return
-        hang.countDown()
-        pages.close()
-        assertEquals(0, host.openLeases(BrowserMode.HEADLESS))
-        host.close()
-        server.stop(0)
+        try {
+            if (!::pages.isInitialized) return
+            hang.countDown()
+            pages.close()
+            assertEquals(0, host.openLeases(BrowserMode.HEADLESS))
+            host.close()
+            server.stop(0)
+        } finally {
+            if (::tempDir.isInitialized) deleteBrowserTestTempDir(tempDir)
+        }
     }
 
     private fun url(path: String, name: String = "127.0.0.1") = "http://$name:${server.address.port}$path"
