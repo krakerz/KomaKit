@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -68,9 +68,9 @@ struct SidecarProcess {
 }
 
 impl SidecarProcess {
-    fn spawn(bin_path: &PathBuf) -> Result<Self> {
+    fn spawn(bin_path: &Path) -> Result<Self> {
         #[cfg(windows)]
-        let mut cmd = java_command(bin_path)?;
+        let mut cmd = sidecar_command(bin_path)?;
         #[cfg(not(windows))]
         let mut cmd = Command::new(bin_path);
         cmd.arg("sidecar");
@@ -482,6 +482,7 @@ impl SidecarClient {
                 if proc.child.try_wait().ok().flatten().is_some()
                     || err.to_string().contains("exited unexpectedly")
                     || err.to_string().contains("sidecar crashed")
+                    || err.to_string().contains("reading sidecar reply")
                     || err.to_string().contains("timed out")
                     || err.to_string().contains("id mismatch")
                 {
@@ -840,23 +841,40 @@ const SIDECAR_START: &str = if cfg!(windows) {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+fn sidecar_command(start_file: &Path) -> Result<Command> {
+    use std::os::windows::process::CommandExt;
+    if start_file
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("args"))
+    {
+        return java_command(start_file);
+    }
+    let mut cmd = Command::new(start_file);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
+
 /// Starts java itself, in the sidecar's folder. Gradle's batch file passes full paths, which fails in folders with
 /// characters outside the system's code page and in very deep ones.
 #[cfg(windows)]
-fn java_command(start_file: &std::path::Path) -> Result<Command> {
+fn java_command(start_file: &Path) -> Result<Command> {
     use std::os::windows::process::CommandExt;
     let start_file = std::path::absolute(start_file)?;
     let home = start_file
         .ancestors()
         .nth(2)
         .context("sidecar folder not found")?;
+    let rel = start_file
+        .strip_prefix(home)
+        .context("sidecar args file outside home")?;
     let java = std::env::var_os("JAVA_HOME").map_or_else(
         || PathBuf::from("java.exe"),
         |jdk| PathBuf::from(jdk).join(r"bin\java.exe"),
     );
     let mut cmd = Command::new(java);
     cmd.current_dir(home)
-        .arg(r"@bin\desktop-core.args")
+        .arg(format!("@{}", rel.display()))
         .creation_flags(CREATE_NO_WINDOW);
     Ok(cmd)
 }
@@ -893,6 +911,53 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(script);
         SidecarProcess::spawn_command(cmd).expect("spawn fake sidecar")
+    }
+
+    fn dead_sidecar_bin() -> String {
+        static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        BIN.get_or_init(|| {
+            let dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .unwrap_or_else(std::env::temp_dir);
+            let out = dir.join(format!(
+                "komakit_test_dead_sidecar_{}{}",
+                std::process::id(),
+                std::env::consts::EXE_SUFFIX,
+            ));
+            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+            let mut child = Command::new(rustc)
+                .args([
+                    "--crate-name",
+                    "dead_sidecar",
+                    "-C",
+                    "debuginfo=0",
+                    "-",
+                    "-o",
+                ])
+                .arg(&out)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn rustc for dead sidecar fixture");
+            child
+                .stdin
+                .take()
+                .expect("rustc stdin")
+                .write_all(b"fn main() { std::process::exit(1); }\n")
+                .expect("write rustc source");
+            let output = child.wait_with_output().expect("wait for rustc");
+            assert!(
+                output.status.success(),
+                "rustc failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            out.into_os_string()
+                .into_string()
+                .expect("dead sidecar path is valid UTF-8")
+        })
+        .clone()
     }
 
     #[test]
@@ -981,7 +1046,7 @@ mod tests {
 
     #[test]
     fn image_cancelled_while_waiting_sends_nothing() {
-        let client = SidecarClient::new(Some("/bin/false".into()));
+        let client = SidecarClient::new(Some(dead_sidecar_bin()));
         let token = CancelToken::new();
         let busy = client.gate.acquire(Priority::User);
         let waiter = {
@@ -1001,7 +1066,7 @@ mod tests {
 
     #[test]
     fn blocked_package_is_refused_without_a_sidecar() {
-        let client = SidecarClient::new(Some("/bin/false".into()));
+        let client = SidecarClient::new(Some(dead_sidecar_bin()));
         client
             .clone()
             .set_blocked(BTreeSet::from(["pkg".to_owned()]));
@@ -1058,21 +1123,45 @@ mod tests {
     #[test]
     fn generation_increments_on_every_respawn() {
         // Exits at once, so each call finds a dead process and the next one spawns again.
-        let client = SidecarClient::new(Some("/bin/false".into()));
+        let client = SidecarClient::new(Some(dead_sidecar_bin()));
         assert_eq!(client.spawn_generation(), 0);
-        client.ping().expect_err("dead sidecar");
+        let err = client.ping().expect_err("dead sidecar");
+        assert!(!err.to_string().contains("not found"), "{err}");
         assert_eq!(client.spawn_generation(), 1);
-        client.ping().expect_err("dead sidecar");
+        let err = client.ping().expect_err("dead sidecar");
+        assert!(!err.to_string().contains("not found"), "{err}");
         assert_eq!(client.spawn_generation(), 2);
     }
 
     #[test]
     fn a_lost_sidecar_is_reported_once() {
-        let client = SidecarClient::new(Some("/bin/false".into()));
+        let client = SidecarClient::new(Some(dead_sidecar_bin()));
         assert!(!client.take_lost(), "never started is not lost");
-        client.ping().expect_err("dead sidecar");
+        let err = client.ping().expect_err("dead sidecar");
+        assert!(!err.to_string().contains("not found"), "{err}");
         assert!(client.take_lost());
         assert!(!client.take_lost());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sidecar_command_dispatches_args_file_and_executable() {
+        let args_cmd = sidecar_command(Path::new(r"C:\app\desktop-core\bin\desktop-core.args"))
+            .expect("args command");
+        assert_eq!(
+            args_cmd.get_current_dir(),
+            Some(Path::new(r"C:\app\desktop-core"))
+        );
+        let args: Vec<_> = args_cmd.get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new(r"@bin\desktop-core.args")]);
+
+        let exe_cmd =
+            sidecar_command(Path::new(r"C:\app\custom-sidecar.exe")).expect("exe command");
+        assert_eq!(
+            exe_cmd.get_program(),
+            std::ffi::OsStr::new(r"C:\app\custom-sidecar.exe")
+        );
+        assert_eq!(exe_cmd.get_args().count(), 0);
     }
 
     #[test]
