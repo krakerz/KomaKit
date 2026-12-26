@@ -61,7 +61,7 @@ class BrowserProcess private constructor(
 
         /** Kills the browser when the sidecar's end of stdin closes, also when the sidecar was killed. */
         private const val WATCHDOG =
-            "exec 3<&0; \"$@\" </dev/null & p=$!; (read -r _ <&3; kill \$p) & w=$!; exec 3<&-; wait \$p; kill \$w 2>/dev/null"
+            "exec 3<&0; \"$@\" </dev/null & p=$!; (read -r _ <&3; kill \$p) & w=$!; exec 3<&-; wait \$p; rc=\$?; kill \$w 2>/dev/null; exit \$rc"
 
         private val statusClient = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)

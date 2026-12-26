@@ -117,7 +117,9 @@ class WebViewTest {
     }
 
     private fun killBrowser() = host.acquire(BrowserMode.HEADLESS).use { lease ->
-        lease.browser.process.toHandle().descendants().forEach { it.destroyForcibly() }
+        val process = lease.browser.process.toHandle()
+        process.descendants().forEach { it.destroyForcibly() }
+        process.destroyForcibly()
     }
 
     /** The frames inside the only open page, as the browser sees them, also those in a process of their own. */
@@ -289,7 +291,9 @@ class WebViewTest {
         views[8].loadUrl(url("/"))
         host.acquire(BrowserMode.HEADLESS).use { lease ->
             runBlocking { withTimeoutOrNull(10_000) { finished.await() } }
-            lease.browser.process.toHandle().descendants().forEach { it.destroyForcibly() }
+            val process = lease.browser.process.toHandle()
+            process.descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly()
         }
         runBlocking { assertEquals(Unit, withTimeoutOrNull(10_000) { gone.await() }) }
         views.forEach { it.destroy() }

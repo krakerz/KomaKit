@@ -237,10 +237,10 @@ class LocalSourceTest {
 
         assertEquals(listOf("Title"), popular().mangas.map { it.url })
         assertEquals(listOf("1"), update("Title").chapters.map { it.name })
-        for (url in listOf("..", "../outside", outside.absolutePath, "Link", "")) {
+        for (url in listOf("..", "../outside", "..\\outside", "C:\\outside\\secret", outside.absolutePath, "Link", "")) {
             assertThrows(IllegalArgumentException::class.java, { update(url) }, url)
         }
-        for (url in listOf("Title/..", "Title/2", "Link/secret", "../outside/secret", "Title/1/1.jpg")) {
+        for (url in listOf("Title/..", "Title/2", "Link/secret", "../outside/secret", "Title\\..\\outside", "Title/1/1.jpg")) {
             assertThrows(IllegalArgumentException::class.java, { pages(url) }, url)
         }
     }

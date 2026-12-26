@@ -32,6 +32,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 class PageRequest(val url: String, val method: String, val headers: Map<String, String>, val isMainFrame: Boolean)
 
@@ -177,7 +178,7 @@ class WebViewPage internal constructor(
         post {
             val link = link
             if (link != null) {
-                exchangeCookies { pull(it) }
+                if (link.browser.isAlive) exchangeCookies { pull(it) }
                 release(link)
             }
             pages.remove(this)
@@ -275,8 +276,19 @@ class WebViewPage internal constructor(
     private fun release(link: Link) {
         this.link = null
         dropSubscriptions()
-        runCatching { link.cdp.call("Target.closeTarget", buildJsonObject { put("targetId", link.targetId) }) }
-        link.lease.close()
+        try {
+            if (link.browser.isAlive) {
+                runCatching {
+                    link.cdp.call(
+                        "Target.closeTarget",
+                        buildJsonObject { put("targetId", link.targetId) },
+                        timeout = CLOSE_TARGET_TIMEOUT,
+                    )
+                }
+            }
+        } finally {
+            link.lease.close()
+        }
     }
 
     private fun dropSubscriptions() {
@@ -666,6 +678,7 @@ class WebViewPage internal constructor(
         const val MAX_INTERCEPTS = 16
         const val MAX_BODY = 10 * 1024 * 1024
         const val REPLY_WAIT_SECONDS = 10L
+        val CLOSE_TARGET_TIMEOUT = 2.seconds
         const val THREAD_IDLE_SECONDS = 10L
         val SCHEMES = setOf("http", "https", "data", "blob")
 

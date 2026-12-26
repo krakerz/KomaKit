@@ -19,6 +19,8 @@ import java.nio.ShortBuffer
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
+import javax.imageio.spi.IIORegistry
+import javax.imageio.spi.ImageReaderSpi
 import kotlin.math.roundToInt
 import java.awt.Color as AwtColor
 
@@ -280,7 +282,21 @@ object BitmapFactory {
             } finally {
                 thread.contextClassLoader = previous
             }
+            preferTwelveMonkeysJpeg()
             pluginsScanned = true
+        }
+    }
+
+    /** Ensure TwelveMonkeys JPEG reader handles CMYK/YCCK instead of the JDK reader. */
+    private fun preferTwelveMonkeysJpeg() {
+        val registry = IIORegistry.getDefaultInstance()
+        val providers = registry.getServiceProviders(ImageReaderSpi::class.java, false).asSequence().toList()
+        val twelveMonkeys = providers.filter { it.javaClass.name.startsWith("com.twelvemonkeys.imageio.plugins.jpeg.") }
+        val jdk = providers.filter { it.javaClass.name.startsWith("com.sun.imageio.plugins.jpeg.") }
+        for (preferred in twelveMonkeys) {
+            for (fallback in jdk) {
+                registry.setOrdering(ImageReaderSpi::class.java, preferred, fallback)
+            }
         }
     }
 

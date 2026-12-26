@@ -17,6 +17,7 @@ import org.w3c.dom.Element
 import rie_zel.komakit.desktop.DesktopRuntime
 import rie_zel.komakit.desktop.apk.ApkParser
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
@@ -99,7 +100,11 @@ class LocalSource(
     private fun resolveEntry(url: String, maxDepth: Int): File {
         val root = root()
         val parts = url.split('/')
-        require(parts.size <= maxDepth && parts.none { it.isEmpty() || it.startsWith('.') }) {
+        require(
+            !File(url).isAbsolute &&
+                parts.size <= maxDepth &&
+                parts.none { it.isEmpty() || it.startsWith('.') || it.contains('\\') || it.contains(':') || it.contains('\u0000') },
+        ) {
             "Invalid local url: $url"
         }
         val file = parts.fold(root) { dir, part -> File(dir, part) }
@@ -109,8 +114,11 @@ class LocalSource(
     }
 
     // Canonical paths, so a symlink can't lead out of the folder.
-    private fun File.isInside(base: File): Boolean =
+    private fun File.isInside(base: File): Boolean = try {
         canonicalPath.startsWith(base.canonicalPath.removeSuffix(File.separator) + File.separator)
+    } catch (_: IOException) {
+        false
+    }
 
     private fun visibleChildren(dir: File, base: File): List<File> =
         dir.listFiles { f -> !f.name.startsWith('.') && f.isInside(base) }.orEmpty().toList()

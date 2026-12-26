@@ -70,6 +70,11 @@ jobs:
           shared-key: desktop-linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Allow Chromium user-namespace sandbox
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          which chromium chromium-browser google-chrome-stable google-chrome || true
+
       - name: Test and stage JVM sidecar
         run: ./gradlew :desktop-core:test :desktop-core:installDist
 
