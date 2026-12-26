@@ -1,24 +1,25 @@
 name: Desktop CI
 
 on:
-  push:
-    branches: [ main ]
-    paths:
-      - 'desktop-core/**'
-      - 'desktop-gtk/**'
-      - 'scripts/build-desktop.sh'
-      - 'gradle/**'
-      - 'settings.gradle.kts'
-      - '.github/workflows/desktop-ci.yml'
-  pull_request:
-    branches: [ main ]
-    paths:
-      - 'desktop-core/**'
-      - 'desktop-gtk/**'
-      - 'scripts/build-desktop.sh'
-      - 'gradle/**'
-      - 'settings.gradle.kts'
-      - '.github/workflows/desktop-ci.yml'
+  # Temporarily disabled while focusing on the Android release; trigger manually or uncomment to re-enable.
+  # push:
+  #   branches: [ main ]
+  #   paths:
+  #     - 'desktop-core/**'
+  #     - 'desktop-gtk/**'
+  #     - 'scripts/build-desktop.sh'
+  #     - 'gradle/**'
+  #     - 'settings.gradle.kts'
+  #     - '.github/workflows/desktop-ci.yml'
+  # pull_request:
+  #   branches: [ main ]
+  #   paths:
+  #     - 'desktop-core/**'
+  #     - 'desktop-gtk/**'
+  #     - 'scripts/build-desktop.sh'
+  #     - 'gradle/**'
+  #     - 'settings.gradle.kts'
+  #     - '.github/workflows/desktop-ci.yml'
   workflow_dispatch:
 
 concurrency:
