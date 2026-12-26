@@ -299,4 +299,7 @@
     <string name="plugin_cache_not_supported">This plugin doesn\'t support clearing cache</string>
     <string name="plugin_cache_clear_failed">Failed to clear plugin cache</string>
     <string name="plugin_uninstall">Uninstall</string>
+    <string name="plugin_auto_enable_header">Reader</string>
+    <string name="plugin_auto_enable_categories">Auto-enable categories</string>
+    <string name="plugin_auto_enable_categories_all">All categories</string>
 </resources>

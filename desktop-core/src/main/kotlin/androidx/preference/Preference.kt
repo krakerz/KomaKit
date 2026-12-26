@@ -134,6 +134,15 @@ open class ListPreference(context: Context) : DialogPreference(context) {
             val idx = entryValues?.indexOfFirst { it.toString() == value } ?: -1
             return if (idx >= 0) entries?.getOrNull(idx) else null
         }
+
+    open fun findIndexOfValue(value: String?): Int {
+        val values = entryValues ?: return -1
+        if (value == null) return -1
+        for (i in values.indices.reversed()) {
+            if (values[i].toString() == value) return i
+        }
+        return -1
+    }
 }
 
 open class MultiSelectListPreference(context: Context) : DialogPreference(context) {

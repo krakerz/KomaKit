@@ -7,14 +7,14 @@ mod sidecar;
 mod store;
 mod ui;
 
-use crate::app::{AppCtx, Route, spawn_bg};
+use crate::app::{AppCtx, Route, start_extension_loader};
 use crate::sidecar::SidecarClient;
 use crate::store::{StateStore, default_home_dir};
 use crate::ui::browse::{
     build_browse_view, build_extensions_view, build_plugins_view, build_repos_view,
 };
 use crate::ui::details::show_manga_details;
-use crate::ui::downloads::build_downloads_view;
+use crate::ui::downloads::{build_downloads_view, resume_downloads};
 use crate::ui::global_search::build_global_search_view;
 use crate::ui::history::build_history_view;
 use crate::ui::library::build_library_view;
@@ -56,8 +56,9 @@ fn build_ui(app: &adw::Application) {
     load_css();
 
     let home = default_home_dir();
+    ui::icons::install(&home);
     let store = StateStore::new(&home);
-    let initial = store.load();
+    let (initial, recovery) = store.load();
     let sidecar = SidecarClient::new(initial.prefs.sidecar_cmd.clone());
 
     adw::StyleManager::default().set_color_scheme(if initial.prefs.dark_theme {
@@ -98,10 +99,13 @@ fn build_ui(app: &adw::Application) {
     right_stack.set_vexpand(true);
     right_stack.set_visible(false);
     right_stack.add_css_class("right-pane");
+    right_stack.set_hhomogeneous(false);
 
     let content_stack = gtk4::Stack::new();
     content_stack.set_hexpand(true);
     content_stack.set_vexpand(true);
+    // Only the visible view may set the minimum width, or the widest one is clipped beside the pane.
+    content_stack.set_hhomogeneous(false);
 
     let paned = gtk4::Paned::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -115,7 +119,26 @@ fn build_ui(app: &adw::Application) {
         .hexpand(true)
         .vexpand(true)
         .build();
+    // A window resize moves the divider proportionally, which can cut off either side.
+    paned.connect_max_position_notify(|paned| {
+        let paned = paned.downgrade();
+        gtk4::glib::idle_add_local_once(move || {
+            if let Some(paned) = paned.upgrade() {
+                fit_panes(&paned);
+            }
+        });
+    });
 
+    content_stack.connect_visible_child_notify({
+        let paned = paned.downgrade();
+        move |_| {
+            if let Some(paned) = paned.upgrade() {
+                fit_panes(&paned);
+            }
+        }
+    });
+
+    let browser_banner = adw::Banner::new("");
     let ctx = AppCtx {
         store,
         data: Rc::new(RefCell::new(initial)),
@@ -124,6 +147,7 @@ fn build_ui(app: &adw::Application) {
         toast_overlay: toast_overlay.clone(),
         window: window.clone(),
         status_label: status_label.clone(),
+        browser_banner: browser_banner.clone(),
         paned: paned.clone(),
         right_stack: right_stack.clone(),
         details_slot,
@@ -132,10 +156,11 @@ fn build_ui(app: &adw::Application) {
         open_details_cb: Rc::new(RefCell::new(None)),
         open_reader_cb: Rc::new(RefCell::new(None)),
         refresh_library_cb: Rc::new(RefCell::new(None)),
+        refresh_history_cb: Rc::new(RefCell::new(None)),
         refresh_browse_cb: Rc::new(RefCell::new(None)),
         refresh_global_search_cb: Rc::new(RefCell::new(None)),
         refresh_downloads_cb: Rc::new(RefCell::new(None)),
-        downloads_running: Rc::new(RefCell::new(false)),
+        active_download: Rc::new(RefCell::new(None)),
         pending_global_query: Rc::new(RefCell::new(None)),
     };
 
@@ -171,6 +196,7 @@ fn build_ui(app: &adw::Application) {
 
     let content_tv = adw::ToolbarView::new();
     content_tv.add_top_bar(&content_header);
+    content_tv.add_top_bar(&browser_banner);
     content_tv.set_content(Some(&paned));
 
     // Sidebar navigation
@@ -185,17 +211,17 @@ fn build_ui(app: &adw::Application) {
     nav_list.set_vexpand(true);
 
     let items = [
-        ("library", "Library", "user-bookmarks-symbolic"),
-        ("updates", "Updates", "view-refresh-symbolic"),
-        ("history", "History", "document-open-recent-symbolic"),
-        ("downloads", "Downloads", "folder-download-symbolic"),
-        ("browse", "Browse", "folder-publicshare-symbolic"),
-        ("global_search", "Global Search", "system-search-symbolic"),
-        ("extensions", "Extensions", "package-x-generic-symbolic"),
-        ("repos", "Extension Repos", "network-server-symbolic"),
-        ("plugins", "Plugins", "preferences-other-symbolic"),
-        ("stats", "Statistics", "utilities-system-monitor-symbolic"),
-        ("settings", "Settings", "emblem-system-symbolic"),
+        ("library", "Library", "kk-library-symbolic"),
+        ("updates", "Updates", "kk-updates-symbolic"),
+        ("history", "History", "kk-history-symbolic"),
+        ("downloads", "Downloads", "kk-download-symbolic"),
+        ("browse", "Browse", "kk-browse-symbolic"),
+        ("global_search", "Global Search", "kk-search-symbolic"),
+        ("extensions", "Extensions", "kk-extension-symbolic"),
+        ("repos", "Extension Repos", "kk-repo-symbolic"),
+        ("plugins", "Plugins", "kk-plugin-symbolic"),
+        ("stats", "Statistics", "kk-stats-symbolic"),
+        ("settings", "Settings", "kk-settings-symbolic"),
     ];
     for (_, label, icon) in items {
         let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -278,6 +304,10 @@ fn build_ui(app: &adw::Application) {
         *ctx.refresh_library_cb.borrow_mut() = Some(Box::new(move || r()));
     }
     {
+        let r = Rc::clone(&history.refresh);
+        *ctx.refresh_history_cb.borrow_mut() = Some(Box::new(move || r()));
+    }
+    {
         let r = Rc::clone(&browse.refresh);
         let rg = Rc::clone(&global_search.refresh);
         *ctx.refresh_browse_cb.borrow_mut() = Some(Box::new(move || {
@@ -294,57 +324,33 @@ fn build_ui(app: &adw::Application) {
         *ctx.refresh_downloads_cb.borrow_mut() = Some(Box::new(move || r()));
     }
 
-    // Ping sidecar, then auto-load trusted extensions in the background.
-    {
-        let sc = ctx.sidecar_client();
-        let trusted = ctx.data.borrow().trusted_packages.clone();
-        let ctx_c = ctx.clone();
-        spawn_bg(
-            move || {
-                let ping = sc.ping()?;
-                let mut exts = sc.list_extensions().unwrap_or_default();
-                let to_load: Vec<String> = exts
-                    .iter()
-                    .filter(|e| !e.loaded && trusted.contains(&e.package_name))
-                    .map(|e| e.package_name.clone())
-                    .collect();
-                let mut failed = 0usize;
-                for pkg in &to_load {
-                    if sc.load_extension_pkg(pkg).is_err() {
-                        failed += 1;
-                    }
-                }
-                if !to_load.is_empty()
-                    && let Ok(refreshed) = sc.list_extensions()
-                {
-                    exts = refreshed;
-                }
-                Ok::<_, anyhow::Error>((ping, exts, to_load.len(), failed))
-            },
-            move |res| match res {
-                Ok((p, exts, auto_count, failed)) => {
-                    let loaded_count = exts.iter().filter(|e| e.loaded).count();
-                    let total = exts.len();
-                    *ctx_c.extensions.borrow_mut() = exts;
-                    ctx_c.refresh_browse();
-                    if auto_count == 0 {
-                        ctx_c.set_status(&format!("Sidecar ready (Java {})", p.java_version));
-                    } else if failed == 0 {
-                        ctx_c.set_status(&format!(
-                            "Sidecar ready (Java {}) • {loaded_count}/{total} loaded",
-                            p.java_version
-                        ));
-                    } else {
-                        ctx_c.set_status(&format!(
-                            "Sidecar ready (Java {}) • {loaded_count}/{total} loaded ({failed} failed)",
-                            p.java_version
-                        ));
-                    }
-                }
-                Err(err) => ctx_c.set_status(&format!("Sidecar: {err}")),
-            },
-        );
-    }
+    start_extension_loader(&ctx);
+    resume_downloads(&ctx);
 
     window.present();
+    if let Some(recovery) = recovery {
+        // No timeout: a notice about lost data must not vanish unseen.
+        let toast = adw::Toast::builder()
+            .title(recovery.to_string())
+            .timeout(0)
+            .build();
+        toast_overlay.add_toast(toast);
+    }
+}
+
+/// Moves the divider so neither side of the split is narrower than it can be, when both can fit.
+fn fit_panes(paned: &gtk4::Paned) {
+    let (Some(start), Some(end)) = (paned.start_child(), paned.end_child()) else {
+        return;
+    };
+    if !end.is_visible() {
+        return;
+    }
+    let min_width = |widget: &gtk4::Widget| widget.measure(gtk4::Orientation::Horizontal, -1).0;
+    let low = min_width(&start);
+    // One pixel for the handle.
+    let high = paned.width() - min_width(&end) - 1;
+    if low <= high {
+        paned.set_position(paned.position().clamp(low, high));
+    }
 }

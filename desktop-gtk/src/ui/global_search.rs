@@ -1,13 +1,15 @@
 //! Dedicated top-level Global Search view across all loaded sources.
 
-use crate::app::{AppCtx, Route, build_manga_card, plural};
+use crate::app::{AppCtx, Route, SourceLine, build_manga_card, plural};
 use crate::model::{MangaItem, SourceInfo};
+use crate::sidecar::challenge_of;
+use crate::ui::browser_session;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::thread;
 
@@ -21,7 +23,7 @@ enum SourceSearchMsg {
         generation: u64,
         source_name: String,
         source_lang: String,
-        result: Result<Vec<MangaItem>, String>,
+        result: anyhow::Result<Vec<MangaItem>>,
     },
     Finished {
         generation: u64,
@@ -44,7 +46,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
 
     let search = gtk4::SearchEntry::new();
     search.set_placeholder_text(Some("Search across all loaded sources…"));
-    search.set_width_chars(10);
+    search.set_width_chars(4);
     search.set_hexpand(true);
     bar.append(&search);
 
@@ -85,14 +87,14 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
     scroll.set_child(Some(&results_box));
 
     let prompt_empty = adw::StatusPage::builder()
-        .icon_name("system-search-symbolic")
+        .icon_name("kk-search-symbolic")
         .title("Global Search")
         .description("Enter a title above to search every loaded source at once.")
         .vexpand(true)
         .build();
 
     let no_sources_empty = adw::StatusPage::builder()
-        .icon_name("package-x-generic-symbolic")
+        .icon_name("kk-extension-symbolic")
         .title("No sources loaded")
         .description("Load one or more extensions first to run a global search.")
         .vexpand(true)
@@ -114,8 +116,10 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
 
     let langs_rc: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let generation_rc = Rc::new(Cell::new(0_u64));
+    type WeakSearchRunner = Weak<dyn Fn()>;
+    let run_search_self: Rc<RefCell<Option<WeakSearchRunner>>> = Rc::new(RefCell::new(None));
 
-    let run_search = {
+    let run_search: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
         let search = search.clone();
         let lang_dd = lang_dd.clone();
@@ -126,6 +130,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
         let spinner = spinner.clone();
         let progress_lbl = progress_lbl.clone();
         let generation_rc = Rc::clone(&generation_rc);
+        let run_search_self = Rc::clone(&run_search_self);
 
         Rc::new(move || {
             let query = search.text().trim().to_owned();
@@ -181,8 +186,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
                 for (pkg, src) in sources {
                     let result = sidecar
                         .search(&pkg, &src.id, &q_bg, 1)
-                        .map(|mp| mp.mangas.into_iter().take(12).collect::<Vec<_>>())
-                        .map_err(|e| e.to_string());
+                        .map(|mp| mp.mangas.into_iter().take(12).collect::<Vec<_>>());
                     match &result {
                         Ok(list) => hits += list.len(),
                         Err(_) => errors += 1,
@@ -214,6 +218,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
             let progress_row_c = progress_row.clone();
             let spinner_c = spinner.clone();
             let progress_lbl_c = progress_lbl.clone();
+            let retry_weak = run_search_self.borrow().clone();
 
             glib::timeout_add_local(std::time::Duration::from_millis(24), move || {
                 if gen_watch.get() != gen_id {
@@ -242,6 +247,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
                                 &source_name,
                                 &source_lang,
                                 result,
+                                &retry_weak,
                             );
                         }
                         Ok(SourceSearchMsg::Finished {
@@ -274,6 +280,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
             });
         })
     };
+    *run_search_self.borrow_mut() = Some(Rc::downgrade(&run_search));
 
     let refresh_fn: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
@@ -346,7 +353,8 @@ fn append_source_section(
     container: &gtk4::Box,
     source_name: &str,
     source_lang: &str,
-    result: Result<Vec<MangaItem>, String>,
+    result: anyhow::Result<Vec<MangaItem>>,
+    retry: &Option<Weak<dyn Fn()>>,
 ) {
     let section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
 
@@ -357,6 +365,7 @@ fn append_source_section(
     )));
     title.add_css_class("heading");
     title.set_xalign(0.0);
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     header.append(&title);
 
     match result {
@@ -377,23 +386,56 @@ fn append_source_section(
                 .hscrollbar_policy(gtk4::PolicyType::Automatic)
                 .vscrollbar_policy(gtk4::PolicyType::Never)
                 .build();
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             row.set_margin_bottom(4);
             for manga in &items {
-                row.append(&build_manga_card(ctx, manga));
+                row.append(&build_manga_card(ctx, manga, SourceLine::Hidden));
             }
             row_scroll.set_child(Some(&row));
             section.append(&row_scroll);
         }
         Err(err) => {
-            let err_lbl = gtk4::Label::new(Some(&format!("Error: {err}")));
-            err_lbl.add_css_class("error");
-            err_lbl.add_css_class("caption");
-            err_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            err_lbl.set_hexpand(true);
-            err_lbl.set_xalign(0.0);
-            header.append(&err_lbl);
-            section.append(&header);
+            if let Some(challenge) = challenge_of(&err).cloned() {
+                section.append(&header);
+
+                let err_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let msg = err.to_string();
+                let err_lbl = gtk4::Label::new(Some(&msg));
+                err_lbl.add_css_class("error");
+                err_lbl.add_css_class("caption");
+                err_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                err_lbl.set_xalign(0.0);
+                err_lbl.set_valign(gtk4::Align::Center);
+                err_lbl.set_tooltip_text(Some(&msg));
+                err_row.append(&err_lbl);
+
+                let solve_btn = gtk4::Button::builder()
+                    .label("Solve in browser")
+                    .css_classes(["suggested-action"])
+                    .valign(gtk4::Align::Center)
+                    .build();
+                let ctx_btn = ctx.clone();
+                let retry_c = retry.clone();
+                solve_btn.connect_clicked(move |_| {
+                    let retry_done = retry_c.clone();
+                    browser_session::solve(&ctx_btn, challenge.clone(), move || {
+                        if let Some(run) = retry_done.as_ref().and_then(Weak::upgrade) {
+                            run();
+                        }
+                    });
+                });
+                err_row.append(&solve_btn);
+                section.append(&err_row);
+            } else {
+                let err_lbl = gtk4::Label::new(Some(&format!("Error: {err}")));
+                err_lbl.add_css_class("error");
+                err_lbl.add_css_class("caption");
+                err_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                err_lbl.set_hexpand(true);
+                err_lbl.set_xalign(0.0);
+                header.append(&err_lbl);
+                section.append(&header);
+            }
         }
     }
 

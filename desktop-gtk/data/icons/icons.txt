@@ -1,0 +1,30 @@
+# GTK icon name                 Lucide icon               [filled]
+# One meaning, one icon. The kk- prefix keeps these apart from GTK's and
+# libadwaita's own icons (window controls etc.), which stay as they are.
+kk-library-symbolic             library-big
+kk-updates-symbolic             bell
+kk-history-symbolic             rotate-ccw-clock
+kk-download-symbolic            download
+kk-downloading-symbolic         loader
+kk-downloaded-symbolic          circle-check
+kk-browse-symbolic              compass
+kk-search-symbolic              search
+kk-extension-symbolic           puzzle
+kk-repo-symbolic                server
+kk-plugin-symbolic              plug
+kk-stats-symbolic               chart-column
+kk-settings-symbolic            settings
+kk-categories-symbolic          folder
+kk-refresh-symbolic             refresh-cw
+kk-retry-symbolic               rotate-cw
+kk-delete-symbolic              trash
+kk-trust-symbolic               shield-check
+kk-pop-out-symbolic             external-link
+kk-close-symbolic               x
+kk-back-symbolic                arrow-left
+kk-move-up-symbolic             arrow-up
+kk-move-down-symbolic           arrow-down
+kk-edit-symbolic                pencil
+kk-read-symbolic                square-check
+kk-unread-symbolic              square
+kk-open-site-symbolic           globe

@@ -6,6 +6,7 @@ import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -16,12 +17,15 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import rie_zel.komakit.plugin.api.Capability
 import rie_zel.komakit.plugin.api.model.SettingItem
 import rie_zel.komakit.plugin.api.model.SettingValue
 import rie_zel.komakit.plugin.host.ClearCacheResult
 import rie_zel.komakit.plugin.host.PluginHost
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.withUIContext
+import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.category.model.Category
 import tachiyomi.i18n.kmk.KMR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -31,6 +35,7 @@ class PluginSettingsScreenModel(
     private val pluginId: String,
     private val host: PluginHost = Injekt.get(),
     private val context: Application = Injekt.get(),
+    private val getCategories: GetCategories = Injekt.get(),
 ) : StateScreenModel<PluginSettingsState>(PluginSettingsState.Loading) {
 
     private var items: List<SettingItem> = emptyList()
@@ -50,11 +55,37 @@ class PluginSettingsScreenModel(
                         }
                         items = schema.items
                         val name = entry.descriptor.name
-                        emitAll(
-                            valuesOf(schema.items).map {
-                                PluginSettingsState.Loaded(name, schema.items.toImmutableList(), it.toImmutableMap())
-                            },
-                        )
+                        val showAutoEnable = Capability.READER_OVERLAY in entry.descriptor.capabilities
+                        if (showAutoEnable) {
+                            emitAll(
+                                combine(
+                                    valuesOf(schema.items),
+                                    getCategories.subscribe(),
+                                    host.autoEnableCategories(pluginId).changes(),
+                                ) { values, categories, autoEnableIds ->
+                                    val validIds = categories.mapTo(HashSet()) { it.id.toString() }
+                                    validIds.add(Category.UNCATEGORIZED_ID.toString())
+                                    val prunedIds = autoEnableIds.intersect(validIds)
+                                    if (prunedIds != autoEnableIds) {
+                                        host.autoEnableCategories(pluginId).set(prunedIds)
+                                    }
+                                    PluginSettingsState.Loaded(
+                                        name = name,
+                                        items = schema.items.toImmutableList(),
+                                        values = values.toImmutableMap(),
+                                        showAutoEnableCategories = true,
+                                        categories = categories.toImmutableList(),
+                                        autoEnableCategoryIds = prunedIds.toImmutableSet(),
+                                    )
+                                },
+                            )
+                        } else {
+                            emitAll(
+                                valuesOf(schema.items).map {
+                                    PluginSettingsState.Loaded(name, schema.items.toImmutableList(), it.toImmutableMap())
+                                },
+                            )
+                        }
                     }
                 }
                 .collect { mutableState.value = it }
@@ -69,6 +100,10 @@ class PluginSettingsScreenModel(
             value
         }
         screenModelScope.launchIO { host.updateSetting(pluginId, key, stored) }
+    }
+
+    fun updateAutoEnableCategories(categoryIds: Set<String>) {
+        host.autoEnableCategories(pluginId).set(categoryIds)
     }
 
     fun clearCache() {

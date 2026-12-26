@@ -129,7 +129,7 @@ GitHub Actions drafts an Android release from `CHANGELOG.md` on every push to `m
 
 The desktop frontend (`desktop-gtk/`, native Rust GTK4/Libadwaita over the crash-isolated `desktop-core/` JVM sidecar) is still in **early development** and does not have published releases yet.
 
-Requires Rust (2024 edition), GTK **4.14+**, Libadwaita **1.5+**, `pkg-config`, and JDK **21–25**:
+Requires Rust (2024 edition), GTK **4.14+**, Libadwaita **1.5+**, `pkg-config`, and JDK **25**:
 
 ```bash
 ./scripts/build-desktop.sh --release --run

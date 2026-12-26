@@ -8,21 +8,13 @@
     background-color: alpha(@window_fg_color, 0.08);
 }
 
-.manga-card {
-    padding: 4px;
-}
-
 .manga-cover-frame {
     border-radius: 8px;
     background-color: alpha(@window_fg_color, 0.08);
-    min-width: 156px;
-    min-height: 212px;
 }
 
 .manga-cover {
     border-radius: 8px;
-    min-width: 156px;
-    min-height: 212px;
 }
 
 .reader-canvas {
@@ -54,4 +46,17 @@
 .right-pane {
     border-left: 1px solid alpha(@window_fg_color, 0.12);
     background-color: @window_bg_color;
+}
+
+.wrap-row > flowboxchild {
+    padding: 0;
+}
+
+.badge-pill.adult {
+    padding: 3px 8px;
+    border-radius: 999px;
+    background-color: alpha(@warning_color, 0.14);
+    color: mix(@warning_color, @window_fg_color, 0.25);
+    font-size: 0.82em;
+    font-weight: 700;
 }

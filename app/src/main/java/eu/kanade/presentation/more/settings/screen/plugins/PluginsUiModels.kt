@@ -3,7 +3,9 @@ package eu.kanade.presentation.more.settings.screen.plugins
 import androidx.compose.runtime.Immutable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import rie_zel.komakit.plugin.api.Capability
 import rie_zel.komakit.plugin.api.model.SettingItem
@@ -12,6 +14,7 @@ import rie_zel.komakit.plugin.host.PluginEntry
 import rie_zel.komakit.plugin.host.PluginOrigin
 import rie_zel.komakit.plugin.host.PluginStatus
 import rie_zel.komakit.plugin.host.TrustState
+import tachiyomi.domain.category.model.Category
 import kotlin.math.roundToInt
 
 enum class PluginOriginUi { BUNDLED, EXTERNAL }
@@ -83,6 +86,9 @@ sealed interface PluginSettingsState {
         val name: String,
         val items: ImmutableList<SettingItem>,
         val values: ImmutableMap<String, SettingValue>,
+        val showAutoEnableCategories: Boolean = false,
+        val categories: ImmutableList<Category> = persistentListOf(),
+        val autoEnableCategoryIds: ImmutableSet<String> = persistentSetOf(),
     ) : PluginSettingsState
 }
 

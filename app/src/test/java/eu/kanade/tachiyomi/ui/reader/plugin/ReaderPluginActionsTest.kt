@@ -110,4 +110,93 @@ class ReaderPluginActionsTest {
 
         actions.actions.value.first { it.action.id == "toggle" }.checked shouldBe true
     }
+
+    @Test
+    fun `applyAutoEnable false sets toggle checked false and ignores button actions`() = runTest {
+        val plugin = object : ReaderActionPlugin {
+            override suspend fun actions(contentType: ContentType) = listOf(
+                ReaderAction("toggle", "Toggle", kind = ReaderActionKind.TOGGLE, initialState = true),
+                ReaderAction("button", "Button", kind = ReaderActionKind.BUTTON, initialState = true),
+            )
+
+            override suspend fun onAction(actionId: String, state: Boolean?, session: SessionContext) = Unit
+        }
+        val actions = ReaderPluginActions(
+            { flowOf(listOf(handle(plugin))) },
+            backgroundScope + UnconfinedTestDispatcher(testScheduler),
+        )
+        advanceUntilIdle()
+
+        actions.applyAutoEnable("p", false) { session }
+        advanceUntilIdle()
+
+        actions.actions.value.first { it.action.id == "toggle" }.checked shouldBe false
+        actions.actions.value.first { it.action.id == "button" }.checked shouldBe true
+    }
+
+    @Test
+    fun `applyAutoEnable false before actions load still applies after load`() = runTest {
+        val handles = MutableStateFlow<List<PluginHandle<ReaderActionPlugin>>>(emptyList())
+        val plugin = object : ReaderActionPlugin {
+            override suspend fun actions(contentType: ContentType) = listOf(
+                ReaderAction("toggle", "Toggle", kind = ReaderActionKind.TOGGLE, initialState = true),
+            )
+
+            override suspend fun onAction(actionId: String, state: Boolean?, session: SessionContext) = Unit
+        }
+        val actions = ReaderPluginActions(
+            { handles },
+            backgroundScope + UnconfinedTestDispatcher(testScheduler),
+        )
+
+        actions.applyAutoEnable("p", false) { session }
+        handles.value = listOf(handle(plugin))
+        advanceUntilIdle()
+
+        actions.actions.value.first { it.action.id == "toggle" }.checked shouldBe false
+    }
+
+    @Test
+    fun `manual tap on after auto-disable flips checked true and notifies callbacks`() = runTest {
+        val plugin = FakeActions()
+        val handled = mutableListOf<String>()
+        val toggles = mutableListOf<Pair<String, Boolean>>()
+        val actions = ReaderPluginActions(
+            { flowOf(listOf(handle(plugin))) },
+            backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            onPluginActionHandled = handled::add,
+            onToggleChanged = { id, enabled -> toggles += id to enabled },
+        )
+        advanceUntilIdle()
+        actions.applyAutoEnable("p", false) { session }
+        advanceUntilIdle()
+
+        actions.onAction("p", "toggle", session)
+        advanceUntilIdle()
+
+        actions.actions.value.first { it.action.id == "toggle" }.checked shouldBe true
+        plugin.calls shouldBe listOf("toggle" to true)
+        toggles shouldBe listOf("p" to true)
+        handled shouldBe listOf("p")
+    }
+
+    @Test
+    fun `applyAutoEnable true when initialState is false flips checked and dispatches once`() = runTest {
+        val plugin = FakeActions()
+        val handled = mutableListOf<String>()
+        val actions = ReaderPluginActions(
+            { flowOf(listOf(handle(plugin))) },
+            backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            onPluginActionHandled = handled::add,
+        )
+        advanceUntilIdle()
+
+        actions.applyAutoEnable("p", true) { session }
+        actions.applyAutoEnable("p", true) { session }
+        advanceUntilIdle()
+
+        actions.actions.value.first { it.action.id == "toggle" }.checked shouldBe true
+        plugin.calls shouldBe listOf("toggle" to true)
+        handled shouldBe listOf("p")
+    }
 }

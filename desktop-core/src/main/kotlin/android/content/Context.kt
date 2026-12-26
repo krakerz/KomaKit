@@ -61,14 +61,14 @@ abstract class Context {
 
     open fun getExternalFilesDir(type: String?): File? = File(getFilesDir(), type ?: "external").also { it.mkdirs() }
     open fun getExternalCacheDir(): File? = File(getCacheDir(), "external").also { it.mkdirs() }
+    open fun getCodeCacheDir(): File = File(getCacheDir(), "code_cache").also { it.mkdirs() }
     open fun getDir(name: String, mode: Int): File = File(getFilesDir(), "app_$name").also { it.mkdirs() }
     open fun getDatabasePath(name: String): File = File(getFilesDir(), "databases/$name").also { it.parentFile?.mkdirs() }
     open fun getString(resId: Int): String {
         compatUnsupported("Context", "getString($resId)")
     }
-    open fun getSystemService(name: String): Any? {
-        compatUnsupported("Context", "getSystemService($name)")
-    }
+    open fun getSystemService(name: String): Any? = null
+    open fun <T> getSystemService(serviceClass: Class<T>): T? = null
     open fun startActivity(intent: Intent) {
         compatUnsupported("Context", "startActivity($intent)")
     }
@@ -95,6 +95,9 @@ open class ContextWrapper(private var base: Context?) : Context() {
     override fun getClassLoader(): ClassLoader = baseContext().getClassLoader()
     override fun getMainLooper(): Looper = baseContext().getMainLooper()
     override fun getApplicationInfo(): ApplicationInfo = baseContext().getApplicationInfo()
+    override fun getCodeCacheDir(): File = baseContext().getCodeCacheDir()
+    override fun getSystemService(name: String): Any? = baseContext().getSystemService(name)
+    override fun <T> getSystemService(serviceClass: Class<T>): T? = baseContext().getSystemService(serviceClass)
 }
 
 open class DesktopContext(

@@ -1,8 +1,9 @@
 //! Settings view with Categories CRUD, Appearance, Reader defaults, and Sidecar controls.
 
 use crate::app::{AppCtx, RefreshSlot, spawn_bg};
-use crate::model::{ReaderMode, ReaderScale, ReadingDirection};
+use crate::model::{BrowserStatus, LocalDir, ReaderMode, ReaderScale, ReadingDirection};
 use crate::store::{add_category, delete_category, move_category, rename_category};
+use crate::ui::{open_folder, wrap_row};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -140,6 +141,8 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     }
     reader_group.add(&scale_row);
     page.add(&reader_group);
+    page.add(&local_source_group(ctx));
+    page.add(&browser_group(ctx));
 
     // Categories management group (matches Android KomaKit categories settings)
     let cats_group = adw::PreferencesGroup::builder()
@@ -227,7 +230,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
                 });
                 row.add_suffix(&def_btn);
 
-                let up = gtk4::Button::from_icon_name("go-up-symbolic");
+                let up = gtk4::Button::from_icon_name("kk-move-up-symbolic");
                 up.add_css_class("flat");
                 up.set_valign(gtk4::Align::Center);
                 let ctx_u = ctx_c.clone();
@@ -242,7 +245,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
                 });
                 row.add_suffix(&up);
 
-                let down = gtk4::Button::from_icon_name("go-down-symbolic");
+                let down = gtk4::Button::from_icon_name("kk-move-down-symbolic");
                 down.add_css_class("flat");
                 down.set_valign(gtk4::Align::Center);
                 let ctx_dn = ctx_c.clone();
@@ -257,7 +260,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
                 });
                 row.add_suffix(&down);
 
-                let ren = gtk4::Button::from_icon_name("document-edit-symbolic");
+                let ren = gtk4::Button::from_icon_name("kk-edit-symbolic");
                 ren.add_css_class("flat");
                 ren.set_valign(gtk4::Align::Center);
                 let ctx_rn = ctx_c.clone();
@@ -289,7 +292,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
                 });
                 row.add_suffix(&ren);
 
-                let del = gtk4::Button::from_icon_name("user-trash-symbolic");
+                let del = gtk4::Button::from_icon_name("kk-delete-symbolic");
                 del.add_css_class("flat");
                 del.set_valign(gtk4::Align::Center);
                 let ctx_dl = ctx_c.clone();
@@ -479,4 +482,221 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     page.add(&backup_group);
 
     page
+}
+
+/// The folder the built-in local source reads, and what to put in it.
+fn local_source_group(ctx: &AppCtx) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Local source")
+        .build();
+    let row = adw::ActionRow::builder()
+        .title("Local source folder")
+        .subtitle("Loading…")
+        .subtitle_selectable(true)
+        .build();
+    group.add(&row);
+
+    let choose_btn = gtk4::Button::with_label("Choose folder…");
+    let open_btn = gtk4::Button::with_label("Open folder");
+    let default_btn = gtk4::Button::with_label("Use default");
+    open_btn.set_sensitive(false);
+    default_btn.set_sensitive(false);
+    let actions = wrap_row(&[
+        choose_btn.upcast_ref(),
+        open_btn.upcast_ref(),
+        default_btn.upcast_ref(),
+    ]);
+    actions.set_margin_top(8);
+    group.add(&actions);
+
+    let layout = gtk4::Label::builder()
+        .label("Title / Chapter folder or .cbz / images")
+        .xalign(0.0)
+        .wrap(true)
+        .margin_top(8)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    group.add(&layout);
+
+    // The folder as last reported, for "Open folder".
+    let current: Rc<RefCell<Option<String>>> = Rc::default();
+    let show: Rc<dyn Fn(anyhow::Result<LocalDir>)> = {
+        let row = row.clone();
+        let open_btn = open_btn.clone();
+        let default_btn = default_btn.clone();
+        let current = Rc::clone(&current);
+        Rc::new(move |res| {
+            let (text, path, is_default) = match res {
+                Ok(dir) => (dir.path.clone(), Some(dir.path), dir.is_default),
+                Err(err) => (format!("Folder unavailable: {err:#}"), None, false),
+            };
+            row.set_subtitle(&glib::markup_escape_text(&text));
+            open_btn.set_sensitive(path.is_some());
+            default_btn.set_sensitive(path.is_some() && !is_default);
+            current.replace(path);
+        })
+    };
+
+    // Asked again each time the page is shown, so a restarted sidecar is picked up.
+    {
+        let ctx = ctx.clone();
+        let show = Rc::clone(&show);
+        row.connect_map(move |_| {
+            let sidecar = ctx.sidecar_client();
+            let show = Rc::clone(&show);
+            spawn_bg(move || sidecar.local_dir(), move |res| show(res));
+        });
+    }
+
+    let set_dir: Rc<dyn Fn(Option<String>)> = {
+        let ctx = ctx.clone();
+        Rc::new(move |path| {
+            let sidecar = ctx.sidecar_client();
+            let ctx_done = ctx.clone();
+            let show = Rc::clone(&show);
+            spawn_bg(
+                move || sidecar.set_local_dir(path.as_deref()),
+                move |res| {
+                    let changed = res.is_ok();
+                    show(res);
+                    if changed {
+                        ctx_done.refresh_browse();
+                    }
+                },
+            );
+        })
+    };
+
+    {
+        let window = ctx.window.clone();
+        let set_dir = Rc::clone(&set_dir);
+        choose_btn.connect_clicked(move |_| {
+            let set_dir = Rc::clone(&set_dir);
+            gtk4::FileDialog::builder()
+                .title("Local Source Folder")
+                .build()
+                .select_folder(
+                    Some(&window),
+                    gtk4::gio::Cancellable::NONE,
+                    // An error here means the dialog was dismissed.
+                    move |res| {
+                        if let Some(path) = res.ok().and_then(|folder| folder.path()) {
+                            set_dir(Some(path.to_string_lossy().into_owned()));
+                        }
+                    },
+                );
+        });
+    }
+    default_btn.connect_clicked(move |_| set_dir(None));
+    {
+        let ctx = ctx.clone();
+        open_btn.connect_clicked(move |_| {
+            if let Some(path) = current.borrow().as_deref() {
+                open_folder(&ctx, path);
+            }
+        });
+    }
+    group
+}
+
+/// The Chromium-family browser used for site checks, logins and WebView extensions.
+fn browser_group(ctx: &AppCtx) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Browser")
+        .description(
+            "Used for site checks, logins and extensions that need a web page. \
+             It keeps its own profile, apart from yours.",
+        )
+        .build();
+    let row = adw::ActionRow::builder()
+        .title("Loading…")
+        .subtitle_selectable(true)
+        .title_lines(1)
+        .build();
+    group.add(&row);
+
+    let choose_btn = gtk4::Button::with_label("Choose…");
+    let auto_btn = gtk4::Button::with_label("Automatic");
+    auto_btn.set_sensitive(false);
+    let actions = wrap_row(&[choose_btn.upcast_ref(), auto_btn.upcast_ref()]);
+    actions.set_margin_top(8);
+    group.add(&actions);
+
+    let show: Rc<dyn Fn(anyhow::Result<BrowserStatus>)> = {
+        let row = row.clone();
+        let auto_btn = auto_btn.clone();
+        Rc::new(move |res| match res {
+            Ok(status) => {
+                if let Some(browser) = status.browser {
+                    row.set_title(&glib::markup_escape_text(&browser.name));
+                    row.set_subtitle_lines(1);
+                    row.set_subtitle(&glib::markup_escape_text(&browser.path));
+                    row.set_tooltip_text(Some(&browser.path));
+                } else {
+                    let msg = status
+                        .error
+                        .unwrap_or_else(|| "No supported browser found.".to_owned());
+                    row.set_title("No browser found");
+                    row.set_subtitle_lines(0);
+                    row.set_subtitle(&glib::markup_escape_text(&msg));
+                    row.set_tooltip_text(None);
+                }
+                auto_btn.set_sensitive(status.configured_path.is_some());
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                row.set_title("Browser unavailable");
+                row.set_subtitle_lines(0);
+                row.set_subtitle(&glib::markup_escape_text(&msg));
+                row.set_tooltip_text(None);
+                auto_btn.set_sensitive(false);
+            }
+        })
+    };
+
+    {
+        let ctx = ctx.clone();
+        let show = Rc::clone(&show);
+        row.connect_map(move |_| {
+            let sidecar = ctx.sidecar_client();
+            let show = Rc::clone(&show);
+            spawn_bg(move || sidecar.browser_status(), move |res| show(res));
+        });
+    }
+
+    let set_path: Rc<dyn Fn(Option<String>)> = {
+        let ctx = ctx.clone();
+        let show = Rc::clone(&show);
+        Rc::new(move |path| {
+            let sidecar = ctx.sidecar_client();
+            let ctx_done = ctx.clone();
+            let show = Rc::clone(&show);
+            spawn_bg(
+                move || sidecar.set_browser_path(path.as_deref()),
+                move |res| match res {
+                    Ok(status) => show(Ok(status)),
+                    Err(err) => ctx_done.toast(&format!("Browser path failed: {err}")),
+                },
+            );
+        })
+    };
+
+    {
+        let window = ctx.window.clone();
+        let set_path = Rc::clone(&set_path);
+        choose_btn.connect_clicked(move |_| {
+            let set_path = Rc::clone(&set_path);
+            gtk4::FileDialog::builder()
+                .title("Browser Executable")
+                .build()
+                .open(Some(&window), gtk4::gio::Cancellable::NONE, move |res| {
+                    if let Some(path) = res.ok().and_then(|file| file.path()) {
+                        set_path(Some(path.to_string_lossy().into_owned()));
+                    }
+                });
+        });
+    }
+    auto_btn.connect_clicked(move |_| set_path(None));
+
+    group
 }

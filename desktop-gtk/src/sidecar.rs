@@ -5,36 +5,75 @@
 //! surfaces the stderr tail, and transparently restarts the sidecar on the next request.
 
 use crate::model::{
-    ChapterItem, ExtensionInfo, FetchImageReply, MangaItem, MangasPage, PageItem,
-    PluginDescribeReply, SidecarPing, SourceFilter, SourcePrefsReply,
+    BrowserPurpose, BrowserSession, BrowserStatus, Challenge, ChallengeKind, ChapterItem,
+    ExtensionInfo, FetchImageReply, LocalDir, MangaItem, MangasPage, PageItem, PluginDescribeReply,
+    SidecarPing, SourceFilter, SourcePrefsReply,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 const STDERR_RING_LIMIT: usize = 40;
+const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// Installs and extension/plugin loading download APKs and convert dex, so they get longer.
+const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A source needs a check that only the user can pass, in a browser window.
+#[derive(Debug, Clone)]
+pub struct ChallengeRequired {
+    pub challenge: Challenge,
+    message: String,
+}
+
+impl std::fmt::Display for ChallengeRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ChallengeRequired {}
+
+/// Returns the challenge details if `err` (or a wrapped cause) is a [`ChallengeRequired`].
+#[must_use]
+pub fn challenge_of(err: &anyhow::Error) -> Option<&Challenge> {
+    err.downcast_ref::<ChallengeRequired>()
+        .map(|c| &c.challenge)
+}
+
+/// How long a request may take before the sidecar is considered hung and killed.
+fn timeout_for(method: &str) -> Duration {
+    match method {
+        "ext.install_url" | "ext.install" | "ext.load_dir" | "ext.load" | "plugin.describe"
+        | "plugin.call" => LONG_CALL_TIMEOUT,
+        _ => DEFAULT_CALL_TIMEOUT,
+    }
+}
 
 struct SidecarProcess {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// Lines from the stdout reader thread; disconnects when the sidecar closes stdout.
+    replies: Receiver<io::Result<String>>,
     next_id: u64,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl SidecarProcess {
     fn spawn(bin_path: &PathBuf) -> Result<Self> {
+        #[cfg(windows)]
+        let mut cmd = java_command(bin_path)?;
+        #[cfg(not(windows))]
         let mut cmd = Command::new(bin_path);
-        cmd.arg("sidecar")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.arg("sidecar");
 
         if std::env::var_os("JAVA_HOME").is_none()
             && PathBuf::from("/usr/lib/jvm/java-25-openjdk").is_dir()
@@ -42,11 +81,40 @@ impl SidecarProcess {
             cmd.env("JAVA_HOME", "/usr/lib/jvm/java-25-openjdk");
         }
 
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("spawning sidecar {}", bin_path.display()))?;
+        Self::spawn_command(cmd).with_context(|| {
+            format!(
+                "starting the sidecar {} (needs Java 25 or newer)",
+                bin_path.display()
+            )
+        })
+    }
+
+    fn spawn_command(mut cmd: Command) -> Result<Self> {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().context("sidecar stdin unavailable")?;
-        let stdout = BufReader::new(child.stdout.take().context("sidecar stdout unavailable")?);
+        let stdout = child.stdout.take().context("sidecar stdout unavailable")?;
+        let (tx, replies) = mpsc::channel();
+        thread::Builder::new()
+            .name("sidecar-stdout".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut line = String::new();
+                    let msg = match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => Ok(line),
+                        Err(err) => Err(err),
+                    };
+                    let failed = msg.is_err();
+                    if tx.send(msg).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .context("spawning sidecar stdout reader")?;
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_LIMIT)));
 
         if let Some(stderr) = child.stderr.take() {
@@ -55,7 +123,9 @@ impl SidecarProcess {
                 .name("sidecar-stderr".into())
                 .spawn(move || {
                     let reader = BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
+                    // `lines()` ends at the first one that isn't UTF-8, and then a full pipe blocks the sidecar.
+                    for line in reader.split(b'\n').map_while(Result::ok) {
+                        let line = String::from_utf8_lossy(&line).trim_end().to_owned();
                         let mut guard = tail.lock().expect("stderr tail lock poisoned");
                         if guard.len() >= STDERR_RING_LIMIT {
                             guard.pop_front();
@@ -69,7 +139,7 @@ impl SidecarProcess {
         Ok(Self {
             child,
             stdin,
-            stdout,
+            replies,
             next_id: 1,
             stderr_tail,
         })
@@ -91,6 +161,15 @@ impl SidecarProcess {
     }
 
     fn call_raw(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_raw_with_timeout(method, params, timeout_for(method))
+    }
+
+    fn call_raw_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
         let payload = json!({
@@ -110,39 +189,196 @@ impl SidecarProcess {
             return Err(anyhow!("sidecar crashed before {method}: {err} ({tail})"));
         }
 
-        let mut resp_line = String::new();
-        match self.stdout.read_line(&mut resp_line) {
-            Ok(0) => {
+        let resp_line = match self.replies.recv_timeout(timeout) {
+            Ok(Ok(line)) => line,
+            Ok(Err(err)) => {
+                let tail = self.stderr_summary();
+                bail!("reading sidecar reply for {method}: {err}. {tail}");
+            }
+            Err(RecvTimeoutError::Disconnected) => {
                 let status = self.child.try_wait().ok().flatten();
                 let tail = self.stderr_summary();
                 bail!("JVM sidecar exited unexpectedly ({status:?}) during {method}. {tail}");
             }
-            Ok(_) => {}
-            Err(err) => {
+            Err(RecvTimeoutError::Timeout) => {
+                self.kill();
                 let tail = self.stderr_summary();
-                bail!("reading sidecar reply for {method}: {err}. {tail}");
+                bail!(
+                    "sidecar timed out after {}s during {method}; restarting it. {tail}",
+                    timeout.as_secs()
+                );
             }
-        }
+        };
 
         let resp: Value = serde_json::from_str(&resp_line)
             .with_context(|| format!("invalid JSON from sidecar for {method}: {resp_line}"))?;
+        if resp.get("id").and_then(Value::as_u64) != Some(id) {
+            self.kill();
+            bail!(
+                "sidecar reply id mismatch during {method} (expected {id}); restarting it: {resp_line}"
+            );
+        }
         let ok = resp.get("ok").and_then(Value::as_bool).unwrap_or(false);
         if !ok {
             let msg = resp
                 .get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown sidecar error");
+            if let Some(challenge) = resp
+                .get("challenge")
+                .and_then(|c| serde_json::from_value(c.clone()).ok())
+            {
+                return Err(ChallengeRequired {
+                    challenge,
+                    message: msg.to_owned(),
+                }
+                .into());
+            }
             bail!("{msg}");
         }
         Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
 }
 
-impl Drop for SidecarProcess {
-    fn drop(&mut self) {
+impl SidecarProcess {
+    fn kill(&mut self) {
+        // Ends the sidecar's browser as well; on Unix a watchdog process does that.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+impl Drop for SidecarProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Marks queued background work as no longer wanted. Clones share the flag.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Priority {
+    User,
+    Image,
+}
+
+#[derive(Default)]
+struct GateState {
+    busy: bool,
+    user_waiting: usize,
+}
+
+/// Admits one request at a time to the single-threaded sidecar, user requests before images.
+/// A plain mutex would let a backlog of cover fetches starve the next click.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    freed: Condvar,
+}
+
+impl Gate {
+    fn acquire(&self, priority: Priority) -> GateGuard<'_> {
+        let mut state = self.state.lock().expect("sidecar gate lock poisoned");
+        match priority {
+            Priority::User => {
+                state.user_waiting += 1;
+                state = self
+                    .freed
+                    .wait_while(state, |s| s.busy)
+                    .expect("sidecar gate lock poisoned");
+                state.user_waiting -= 1;
+            }
+            Priority::Image => {
+                state = self
+                    .freed
+                    .wait_while(state, |s| s.busy || s.user_waiting > 0)
+                    .expect("sidecar gate lock poisoned");
+            }
+        }
+        state.busy = true;
+        GateGuard(self)
+    }
+}
+
+struct GateGuard<'a>(&'a Gate);
+
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .expect("sidecar gate lock poisoned")
+            .busy = false;
+        self.0.freed.notify_all();
+    }
+}
+
+/// What the sidecar needs to ask a source about a title.
+#[derive(Debug, Clone, Copy)]
+pub struct MangaRef<'a> {
+    pub url: &'a str,
+    pub title: &'a str,
+    /// What the source stored with the title; some can't find it again without.
+    pub memo: Option<&'a Value>,
+}
+
+impl MangaRef<'_> {
+    fn params(self, package_name: &str, source_id: &str) -> Value {
+        let mut params = json!({
+            "packageName": package_name,
+            "sourceId": source_id,
+            "mangaUrl": self.url,
+            "title": self.title,
+        });
+        if let Some(memo) = self.memo {
+            params["memo"] = memo.clone();
+        }
+        params
+    }
+}
+
+impl<'a> From<&'a MangaItem> for MangaRef<'a> {
+    fn from(manga: &'a MangaItem) -> Self {
+        Self {
+            url: &manga.url,
+            title: &manga.title,
+            memo: manga.memo.as_ref(),
+        }
+    }
+}
+
+/// What a source gets to know about a chapter when it lists the pages.
+#[derive(Debug, Clone, Copy)]
+pub struct ChapterRef<'a> {
+    pub url: &'a str,
+    pub name: &'a str,
+    pub memo: Option<&'a Value>,
 }
 
 /// Thread-safe handle to the supervised JVM sidecar process.
@@ -150,6 +386,12 @@ impl Drop for SidecarProcess {
 pub struct SidecarClient {
     bin_path: PathBuf,
     inner: Arc<Mutex<Option<SidecarProcess>>>,
+    gate: Arc<Gate>,
+    spawns: Arc<AtomicU64>,
+    /// Set when a process died or was killed after a failed request, until the next spawn.
+    lost: Arc<AtomicBool>,
+    /// Packages that crashed the sidecar: an image request would load them again.
+    blocked: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl SidecarClient {
@@ -162,6 +404,10 @@ impl SidecarClient {
         Self {
             bin_path,
             inner: Arc::new(Mutex::new(None)),
+            gate: Arc::default(),
+            spawns: Arc::default(),
+            lost: Arc::default(),
+            blocked: Arc::default(),
         }
     }
 
@@ -170,9 +416,39 @@ impl SidecarClient {
         &self.bin_path
     }
 
+    /// How many sidecar processes have been started. A change means loaded extensions were lost.
+    #[must_use]
+    pub fn spawn_generation(&self) -> u64 {
+        self.spawns.load(Ordering::Acquire)
+    }
+
+    /// Whether the sidecar went down since the last call and nothing has respawned it yet.
+    /// Reports each loss once, so a sidecar that cannot start is not retried forever.
+    #[must_use]
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::AcqRel)
+    }
+
+    /// Replaces the set of packages whose image and page list requests are refused.
+    pub fn set_blocked(&self, packages: BTreeSet<String>) {
+        *self.blocked() = packages;
+    }
+
+    fn refuse_blocked(&self, package_name: &str) -> Result<()> {
+        if self.blocked().contains(package_name) {
+            bail!("{package_name} crashed the sidecar. Load it again from Extensions to retry.");
+        }
+        Ok(())
+    }
+
+    fn blocked(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.blocked.lock().expect("blocked set lock poisoned")
+    }
+
     /// Stops and clears the current sidecar process (next call will spawn a fresh one).
     pub fn restart(&self) -> Result<SidecarPing> {
         {
+            let _turn = self.gate.acquire(Priority::User);
             let mut guard = self.inner.lock().expect("sidecar lock poisoned");
             *guard = None;
         }
@@ -180,6 +456,12 @@ impl SidecarClient {
     }
 
     fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
+        let _turn = self.gate.acquire(Priority::User);
+        self.call_admitted(method, params)
+    }
+
+    /// Sends one request. The caller must hold the gate.
+    fn call_admitted<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
         let mut guard = self.inner.lock().expect("sidecar lock poisoned");
         if guard.is_none() {
             if !self.bin_path.is_file() {
@@ -189,6 +471,8 @@ impl SidecarClient {
                 );
             }
             *guard = Some(SidecarProcess::spawn(&self.bin_path)?);
+            self.lost.store(false, Ordering::Release);
+            self.spawns.fetch_add(1, Ordering::AcqRel);
         }
         let proc = guard.as_mut().expect("sidecar initialized");
         let val = match proc.call_raw(method, params) {
@@ -198,8 +482,11 @@ impl SidecarClient {
                 if proc.child.try_wait().ok().flatten().is_some()
                     || err.to_string().contains("exited unexpectedly")
                     || err.to_string().contains("sidecar crashed")
+                    || err.to_string().contains("timed out")
+                    || err.to_string().contains("id mismatch")
                 {
                     *guard = None;
+                    self.lost.store(true, Ordering::Release);
                 }
                 return Err(err);
             }
@@ -231,11 +518,55 @@ impl SidecarClient {
     }
 
     pub fn load_extension_pkg(&self, package_name: &str) -> Result<ExtensionInfo> {
-        self.call("ext.load", json!({ "packageName": package_name }))
+        let info = self.call("ext.load", json!({ "packageName": package_name }))?;
+        self.blocked().remove(package_name);
+        Ok(info)
     }
 
     pub fn load_dir(&self, dir_path: &str) -> Result<Vec<ExtensionInfo>> {
         self.call("ext.load_dir", json!({ "dirPath": dir_path }))
+    }
+
+    pub fn local_dir(&self) -> Result<LocalDir> {
+        self.call("local.get_dir", json!({}))
+    }
+
+    /// `None` goes back to the default folder.
+    pub fn set_local_dir(&self, path: Option<&str>) -> Result<LocalDir> {
+        self.call("local.set_dir", json!({ "path": path }))
+    }
+
+    /// Returns detected browser info and the current browser session, if any.
+    pub fn browser_status(&self) -> Result<BrowserStatus> {
+        self.call("browser.status", json!({}))
+    }
+
+    /// Sets or clears (`None`) the configured browser executable path.
+    pub fn set_browser_path(&self, path: Option<&str>) -> Result<BrowserStatus> {
+        self.call("browser.set_path", json!({ "path": path }))
+    }
+
+    /// Opens a browser window for a challenge or site visit.
+    pub fn browser_open(
+        &self,
+        url: &str,
+        purpose: BrowserPurpose,
+        kind: Option<ChallengeKind>,
+    ) -> Result<BrowserSession> {
+        self.call(
+            "browser.open",
+            json!({ "url": url, "purpose": purpose, "kind": kind }),
+        )
+    }
+
+    /// Marks an open browser session as finished by the user.
+    pub fn browser_finish(&self, id: u64) -> Result<BrowserSession> {
+        self.call("browser.finish", json!({ "id": id }))
+    }
+
+    /// Cancels an open browser session.
+    pub fn browser_cancel(&self, id: u64) -> Result<BrowserSession> {
+        self.call("browser.cancel", json!({ "id": id }))
     }
 
     pub fn popular(&self, package_name: &str, source_id: &str, page: i32) -> Result<MangasPage> {
@@ -324,57 +655,129 @@ impl SidecarClient {
         &self,
         package_name: &str,
         source_id: &str,
-        manga_url: &str,
-        title: &str,
+        manga: MangaRef<'_>,
     ) -> Result<MangaItem> {
-        self.call(
-            "ext.details",
-            json!({ "packageName": package_name, "sourceId": source_id, "mangaUrl": manga_url, "title": title }),
-        )
+        self.call("ext.details", manga.params(package_name, source_id))
     }
 
     pub fn chapters(
         &self,
         package_name: &str,
         source_id: &str,
-        manga_url: &str,
-        title: &str,
+        manga: MangaRef<'_>,
     ) -> Result<Vec<ChapterItem>> {
-        self.call(
-            "ext.chapters",
-            json!({ "packageName": package_name, "sourceId": source_id, "mangaUrl": manga_url, "title": title }),
-        )
+        self.call("ext.chapters", manga.params(package_name, source_id))
     }
 
     pub fn pages(
         &self,
         package_name: &str,
         source_id: &str,
-        chapter_url: &str,
-        memo: Option<&Value>,
+        chapter: ChapterRef<'_>,
     ) -> Result<Vec<PageItem>> {
         let mut params = json!({
             "packageName": package_name,
             "sourceId": source_id,
-            "chapterUrl": chapter_url,
+            "chapterUrl": chapter.url,
+            "name": chapter.name,
         });
-        if let Some(m) = memo {
+        if let Some(m) = chapter.memo {
             params["memo"] = m.clone();
         }
         self.call("ext.pages", params)
     }
 
-    pub fn fetch_image(
+    /// [`Self::pages`], retried once with a memo from a refetched chapter list when the stored
+    /// one is missing or stale.
+    ///
+    /// # Errors
+    /// Returns the first `pages` error if there is no retry or the retry fails, or an error if
+    /// the package is blocked.
+    pub fn pages_with_memo_refresh(
+        &self,
+        package_name: &str,
+        source_id: &str,
+        chapter: ChapterRef<'_>,
+        manga: MangaRef<'_>,
+    ) -> Result<Vec<PageItem>> {
+        // Queued downloads would otherwise crash the sidecar once per chapter.
+        self.refuse_blocked(package_name)?;
+        retry_with_fresh_memo(
+            chapter.memo,
+            |memo| self.pages(package_name, source_id, ChapterRef { memo, ..chapter }),
+            || {
+                if manga.url.is_empty() {
+                    return None;
+                }
+                let chapters = self.chapters(package_name, source_id, manga).ok()?;
+                chapters.into_iter().find(|c| c.url == chapter.url)?.memo
+            },
+        )
+    }
+
+    /// Fetches an image, sending nothing if `token` is cancelled before its turn. Image requests
+    /// always yield to other requests.
+    ///
+    /// # Errors
+    /// Returns an error if cancelled, if the package is blocked, or if the sidecar request fails.
+    pub fn fetch_image_cancellable(
         &self,
         package_name: &str,
         source_id: &str,
         url: &str,
         cache_key: &str,
+        token: &CancelToken,
     ) -> Result<FetchImageReply> {
-        self.call(
-            "ext.fetch_image",
+        self.fetch(
+            package_name,
             json!({ "packageName": package_name, "sourceId": source_id, "url": url, "cacheKey": cache_key }),
+            token,
         )
+    }
+
+    /// Like [`Self::fetch_image_cancellable`], for a page of a chapter: its source makes the request, and first looks
+    /// up the image's address if the page came without one.
+    ///
+    /// # Errors
+    /// The same as for other images.
+    pub fn fetch_page_cancellable(
+        &self,
+        package_name: &str,
+        source_id: &str,
+        page: &PageItem,
+        cache_key: &str,
+        token: &CancelToken,
+    ) -> Result<FetchImageReply> {
+        self.fetch(
+            package_name,
+            json!({
+                "packageName": package_name,
+                "sourceId": source_id,
+                "url": page.image_url,
+                "cacheKey": cache_key,
+                "page": { "index": page.index, "url": page.url },
+            }),
+            token,
+        )
+    }
+
+    fn fetch(
+        &self,
+        package_name: &str,
+        params: Value,
+        token: &CancelToken,
+    ) -> Result<FetchImageReply> {
+        let cancelled = || anyhow!("image request cancelled");
+        if token.is_cancelled() {
+            return Err(cancelled());
+        }
+        let _turn = self.gate.acquire(Priority::Image);
+        if token.is_cancelled() {
+            return Err(cancelled());
+        }
+        // Checked with the gate held: the request ahead of this one may have been the crash.
+        self.refuse_blocked(package_name)?;
+        self.call_admitted("ext.fetch_image", params)
     }
 
     pub fn plugin_describe(&self, apk_path: &str) -> Result<PluginDescribeReply> {
@@ -405,23 +808,320 @@ impl SidecarClient {
     }
 }
 
-fn discover_sidecar_bin() -> PathBuf {
-    let candidates = [
-        PathBuf::from("desktop-core/build/install/desktop-core/bin/desktop-core"),
-        PathBuf::from("../desktop-core/build/install/desktop-core/bin/desktop-core"),
-    ];
-    for c in candidates {
-        if c.is_file() {
-            return c;
+fn retry_with_fresh_memo(
+    memo: Option<&Value>,
+    mut pages: impl FnMut(Option<&Value>) -> Result<Vec<PageItem>>,
+    fresh_memo: impl FnOnce() -> Option<Value>,
+) -> Result<Vec<PageItem>> {
+    let first = pages(memo);
+    let worth_retrying = match &first {
+        Ok(list) => list.is_empty(),
+        Err(err) => {
+            challenge_of(err).is_none()
+                && (memo.is_none() || err.to_string().contains("Refresh Chapter List"))
         }
+    };
+    if !worth_retrying {
+        return first;
     }
+    match fresh_memo() {
+        Some(fresh) => pages(Some(&fresh)).or(first),
+        None => first,
+    }
+}
+
+/// What Gradle writes to start the sidecar: a shell script, and java's arguments for Windows.
+const SIDECAR_START: &str = if cfg!(windows) {
+    "desktop-core.args"
+} else {
+    "desktop-core"
+};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Starts java itself, in the sidecar's folder. Gradle's batch file passes full paths, which fails in folders with
+/// characters outside the system's code page and in very deep ones.
+#[cfg(windows)]
+fn java_command(start_file: &std::path::Path) -> Result<Command> {
+    use std::os::windows::process::CommandExt;
+    let start_file = std::path::absolute(start_file)?;
+    let home = start_file
+        .ancestors()
+        .nth(2)
+        .context("sidecar folder not found")?;
+    let java = std::env::var_os("JAVA_HOME").map_or_else(
+        || PathBuf::from("java.exe"),
+        |jdk| PathBuf::from(jdk).join(r"bin\java.exe"),
+    );
+    let mut cmd = Command::new(java);
+    cmd.current_dir(home)
+        .arg(r"@bin\desktop-core.args")
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
+
+fn discover_sidecar_bin() -> PathBuf {
+    let installed =
+        PathBuf::from("desktop-core/build/install/desktop-core/bin").join(SIDECAR_START);
+    let mut candidates = vec![installed.clone(), PathBuf::from("..").join(&installed)];
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let beside = dir.join("desktop-core-sidecar/bin/desktop-core");
-        if beside.is_file() {
-            return beside;
+        candidates.push(dir.join("desktop-core-sidecar/bin").join(SIDECAR_START));
+    }
+    candidates
+        .into_iter()
+        .find(|c| c.is_file())
+        .unwrap_or(installed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_depends_on_method() {
+        assert_eq!(timeout_for("ping"), DEFAULT_CALL_TIMEOUT);
+        assert_eq!(timeout_for("ext.popular"), DEFAULT_CALL_TIMEOUT);
+        for m in ["ext.install_url", "ext.install", "ext.load_dir", "ext.load"] {
+            assert_eq!(timeout_for(m), LONG_CALL_TIMEOUT, "{m}");
         }
     }
-    PathBuf::from("desktop-core/build/install/desktop-core/bin/desktop-core")
+
+    fn fake_sidecar(script: &str) -> SidecarProcess {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script);
+        SidecarProcess::spawn_command(cmd).expect("spawn fake sidecar")
+    }
+
+    #[test]
+    fn silent_sidecar_times_out_and_is_killed() {
+        let mut proc = fake_sidecar("cat >/dev/null");
+        let err = proc
+            .call_raw_with_timeout("ping", json!({}), Duration::from_millis(200))
+            .expect_err("must time out");
+        let msg = err.to_string();
+        assert!(msg.contains("timed out") && msg.contains("ping"), "{msg}");
+        assert!(proc.child.try_wait().expect("try_wait").is_some());
+    }
+
+    #[test]
+    fn stderr_is_read_past_a_line_that_is_not_utf8() {
+        let proc = fake_sidecar(r"printf 'caf\351\nlater\n' >&2; cat >/dev/null");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !proc.stderr_summary().contains("later") {
+            assert!(std::time::Instant::now() < deadline, "second line missing");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(proc.stderr_summary().contains("caf\u{fffd}"));
+    }
+
+    #[test]
+    fn mismatched_reply_id_is_an_error() {
+        let mut proc =
+            fake_sidecar(r#"read l; echo '{"id":99,"ok":true,"result":1}'; cat >/dev/null"#);
+        let err = proc
+            .call_raw_with_timeout("ping", json!({}), Duration::from_secs(5))
+            .expect_err("must reject");
+        assert!(err.to_string().contains("id mismatch"), "{err}");
+    }
+
+    #[test]
+    fn matching_reply_id_returns_result() {
+        let mut proc =
+            fake_sidecar(r#"read l; echo '{"id":1,"ok":true,"result":7}'; cat >/dev/null"#);
+        let v = proc
+            .call_raw_with_timeout("ping", json!({}), Duration::from_secs(5))
+            .expect("reply");
+        assert_eq!(v, json!(7));
+    }
+
+    fn wait_for_user_waiter(gate: &Gate) {
+        while gate.state.lock().expect("gate").user_waiting == 0 {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn user_request_overtakes_queued_images() {
+        let gate = Arc::new(Gate::default());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let busy = gate.acquire(Priority::User);
+        let queue = |priority: Priority, name: &'static str| {
+            let (gate, order) = (Arc::clone(&gate), Arc::clone(&order));
+            thread::spawn(move || {
+                let _turn = gate.acquire(priority);
+                order.lock().expect("order").push(name);
+            })
+        };
+        let mut threads: Vec<_> = (0..5).map(|_| queue(Priority::Image, "image")).collect();
+        thread::sleep(Duration::from_millis(100));
+        threads.push(queue(Priority::User, "user"));
+        wait_for_user_waiter(&gate);
+        drop(busy);
+        for t in threads {
+            t.join().expect("join");
+        }
+        let order = order.lock().expect("order");
+        assert_eq!(order.len(), 6);
+        assert_eq!(order[0], "user", "{order:?}");
+    }
+
+    #[test]
+    fn gate_is_released_when_the_holder_panics() {
+        let gate = Gate::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _turn = gate.acquire(Priority::User);
+            panic!("boom");
+        }));
+        assert!(result.is_err());
+        let _turn = gate.acquire(Priority::Image);
+    }
+
+    #[test]
+    fn image_cancelled_while_waiting_sends_nothing() {
+        let client = SidecarClient::new(Some("/bin/false".into()));
+        let token = CancelToken::new();
+        let busy = client.gate.acquire(Priority::User);
+        let waiter = {
+            let (client, token) = (client.clone(), token.clone());
+            thread::spawn(move || {
+                client.fetch_image_cancellable("pkg", "1", "http://x/a.png", "a", &token)
+            })
+        };
+        thread::sleep(Duration::from_millis(100));
+        token.cancel();
+        drop(busy);
+        let err = waiter.join().expect("join").expect_err("cancelled");
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        // Sending would have had to spawn the process first.
+        assert_eq!(client.spawn_generation(), 0);
+    }
+
+    #[test]
+    fn blocked_package_is_refused_without_a_sidecar() {
+        let client = SidecarClient::new(Some("/bin/false".into()));
+        client
+            .clone()
+            .set_blocked(BTreeSet::from(["pkg".to_owned()]));
+        let err = client
+            .fetch_image_cancellable("pkg", "1", "http://x/a.png", "a", &CancelToken::new())
+            .expect_err("blocked");
+        assert!(err.to_string().contains("crashed the sidecar"), "{err}");
+        client
+            .pages_with_memo_refresh(
+                "pkg",
+                "1",
+                ChapterRef {
+                    url: "/ch/1",
+                    name: "Chapter 1",
+                    memo: None,
+                },
+                MangaRef {
+                    url: "/m/1",
+                    title: "Title",
+                    memo: None,
+                },
+            )
+            .expect_err("blocked");
+        assert_eq!(client.spawn_generation(), 0);
+    }
+
+    #[test]
+    fn a_failed_memo_retry_reports_the_first_error() {
+        let mut calls = 0;
+        let err = retry_with_fresh_memo(
+            None,
+            |_| {
+                calls += 1;
+                Err(anyhow!("error {calls}"))
+            },
+            || Some(json!({})),
+        )
+        .expect_err("both calls fail");
+        assert_eq!(err.to_string(), "error 1");
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn an_unrelated_error_with_a_memo_is_not_retried() {
+        let err = retry_with_fresh_memo(
+            Some(&json!({})),
+            |_| Err(anyhow!("HTTP 500")),
+            || panic!("must not refetch"),
+        )
+        .expect_err("fails");
+        assert_eq!(err.to_string(), "HTTP 500");
+    }
+
+    #[test]
+    fn generation_increments_on_every_respawn() {
+        // Exits at once, so each call finds a dead process and the next one spawns again.
+        let client = SidecarClient::new(Some("/bin/false".into()));
+        assert_eq!(client.spawn_generation(), 0);
+        client.ping().expect_err("dead sidecar");
+        assert_eq!(client.spawn_generation(), 1);
+        client.ping().expect_err("dead sidecar");
+        assert_eq!(client.spawn_generation(), 2);
+    }
+
+    #[test]
+    fn a_lost_sidecar_is_reported_once() {
+        let client = SidecarClient::new(Some("/bin/false".into()));
+        assert!(!client.take_lost(), "never started is not lost");
+        client.ping().expect_err("dead sidecar");
+        assert!(client.take_lost());
+        assert!(!client.take_lost());
+    }
+
+    #[test]
+    fn challenge_reply_is_downcastable_also_through_context() {
+        let mut proc = fake_sidecar(
+            r#"read l; echo '{"id":1,"ok":false,"error":"Challenge required","challenge":{"url":"https://example.com/a","host":"example.com","kind":"cloudflare"}}'; cat >/dev/null"#,
+        );
+        let err = proc
+            .call_raw_with_timeout("ext.popular", json!({}), Duration::from_secs(5))
+            .expect_err("challenge error");
+        let ch = challenge_of(&err).expect("challenge_of finds challenge");
+        assert_eq!(ch.url, "https://example.com/a");
+        assert_eq!(ch.host, "example.com");
+        assert_eq!(ch.kind, ChallengeKind::Cloudflare);
+
+        let wrapped = err.context("loading popular list");
+        let ch_wrapped = challenge_of(&wrapped).expect("challenge_of finds through context");
+        assert_eq!(ch_wrapped.host, "example.com");
+    }
+
+    #[test]
+    fn plain_error_reply_has_no_challenge() {
+        let mut proc =
+            fake_sidecar(r#"read l; echo '{"id":1,"ok":false,"error":"boom"}'; cat >/dev/null"#);
+        let err = proc
+            .call_raw_with_timeout("ext.popular", json!({}), Duration::from_secs(5))
+            .expect_err("plain error");
+        assert!(challenge_of(&err).is_none());
+        assert_eq!(err.to_string(), "boom");
+    }
+
+    #[test]
+    fn retry_with_fresh_memo_does_not_retry_on_challenge() {
+        let err = retry_with_fresh_memo(
+            None,
+            |_| {
+                Err(ChallengeRequired {
+                    challenge: Challenge {
+                        url: "https://example.com".to_owned(),
+                        host: "example.com".to_owned(),
+                        kind: ChallengeKind::AwsWaf,
+                    },
+                    message: "Challenge required".to_owned(),
+                }
+                .into())
+            },
+            || panic!("must not refetch on challenge"),
+        )
+        .expect_err("fails with challenge");
+        assert!(challenge_of(&err).is_some());
+    }
 }

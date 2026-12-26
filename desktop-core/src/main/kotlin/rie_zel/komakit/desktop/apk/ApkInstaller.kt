@@ -4,6 +4,8 @@ import com.android.apksig.ApkVerifier
 import kotlinx.serialization.Serializable
 import net.dongliu.apk.parser.ApkFile
 import org.w3c.dom.Element
+import rie_zel.komakit.desktop.extension.DesktopExtensionLoader
+import rie_zel.komakit.desktop.moveOver
 import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
@@ -39,6 +41,11 @@ class ApkValidationException(message: String, cause: Throwable? = null) : Runtim
 object ApkParser {
     private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
+    private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+    /** Android package-name grammar; also guarantees the name is safe as a file-name component. */
+    fun isValidPackageName(name: String): Boolean = PACKAGE_NAME_REGEX.matches(name)
+
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -64,16 +71,15 @@ object ApkParser {
                 val meta = apk.apkMeta
                 val pkgName = meta.packageName
                     ?: throw ApkValidationException("Missing package name in ${apkFile.name}")
+                if (!isValidPackageName(pkgName)) {
+                    throw ApkValidationException("Invalid package name in ${apkFile.name}: $pkgName")
+                }
                 val versionName = meta.versionName.orEmpty()
                 val versionCode = meta.versionCode ?: 0L
                 val label = meta.label ?: pkgName
 
-                val certs = verifySignerSha256(apkFile).ifEmpty {
-                    runCatching { apk.apkSingers }.getOrNull().orEmpty()
-                        .flatMap { it.certificateMetas }
-                        .map { sha256Hex(it.data) }
-                        .distinct()
-                }
+                // Only cryptographically verified signers count; an unverifiable APK is treated as unsigned.
+                val certs = verifySignerSha256(apkFile)
 
                 val xml = apk.manifestXml
                 val manifestInfo = parseManifestXml(xml, pkgName)
@@ -99,7 +105,6 @@ object ApkParser {
 
     private fun verifySignerSha256(apkFile: File): List<String> = try {
         val result = ApkVerifier.Builder(apkFile)
-            .setMinCheckedPlatformVersion(28)
             .build()
             .verify()
         if (!result.isVerified) {
@@ -193,7 +198,8 @@ class ApkInstaller(private val storeDir: File) {
     private val apksDir = File(storeDir, "apks").apply { mkdirs() }
     private val metaDir = File(storeDir, "meta").apply { mkdirs() }
 
-    fun install(apkFile: File): ApkMetadata {
+    /** [beforeReplace] runs once the APK is accepted, before the installed file is overwritten. */
+    fun install(apkFile: File, beforeReplace: (ApkMetadata) -> Unit = {}): ApkMetadata {
         val meta = ApkParser.parse(apkFile)
         if (meta.signerSha256.isEmpty()) {
             throw ApkValidationException("APK is unsigned: ${meta.packageName}")
@@ -206,21 +212,19 @@ class ApkInstaller(private val storeDir: File) {
                     "Downgrade not allowed for ${meta.packageName}: installed ${existing.versionCode} > new ${meta.versionCode}",
                 )
             }
-            if (!meta.signerSha256.containsAll(existing.signerSha256)) {
+            if (meta.signerSha256.toSet() != existing.signerSha256.toSet()) {
                 throw ApkValidationException(
                     "Signer mismatch for ${meta.packageName}: existing=${existing.signerSha256}, new=${meta.signerSha256}",
                 )
             }
         }
 
-        val target = File(apksDir, "${meta.packageName}.apk")
-        val staged = File(apksDir, "${meta.packageName}.apk.part")
+        beforeReplace(meta)
+        val target = storeFile(apksDir, "${meta.packageName}.apk")
+        val staged = storeFile(apksDir, "${meta.packageName}.apk.part")
         try {
             apkFile.copyTo(staged, overwrite = true)
-            if (!staged.renameTo(target)) {
-                staged.copyTo(target, overwrite = true)
-                staged.delete()
-            }
+            staged.moveOver(target)
             saveMetadata(meta)
             return meta
         } finally {
@@ -228,21 +232,34 @@ class ApkInstaller(private val storeDir: File) {
         }
     }
 
-    fun getInstalledApkFile(packageName: String): File? =
-        File(apksDir, "$packageName.apk").takeIf { it.isFile }
+    /** Resolves [name] inside [dir], refusing anything whose canonical path escapes it. */
+    private fun storeFile(dir: File, name: String): File {
+        val f = File(dir, name)
+        if (!f.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+            throw ApkValidationException("Path escapes the store: $name")
+        }
+        return f
+    }
+
+    fun getInstalledApkFile(packageName: String): File? {
+        if (!ApkParser.isValidPackageName(packageName)) return null
+        return storeFile(apksDir, "$packageName.apk").takeIf { it.isFile }
+    }
 
     fun uninstall(packageName: String): Boolean {
-        val apkDeleted = File(apksDir, "$packageName.apk").delete()
-        val metaDeleted = File(metaDir, "$packageName.properties").delete()
+        if (!ApkParser.isValidPackageName(packageName)) return false
+        val apkDeleted = storeFile(apksDir, "$packageName.apk").delete()
+        val metaDeleted = storeFile(metaDir, "$packageName.properties").delete()
         return apkDeleted || metaDeleted
     }
 
     fun getInstalled(packageName: String): ApkMetadata? {
-        val f = File(metaDir, "$packageName.properties")
+        if (!ApkParser.isValidPackageName(packageName)) return null
+        val f = storeFile(metaDir, "$packageName.properties")
         if (!f.isFile) return null
         val props = Properties()
         f.inputStream().use { props.load(it) }
-        val apkFile = File(apksDir, "$packageName.apk")
+        val apkFile = storeFile(apksDir, "$packageName.apk")
         if (!apkFile.isFile) return null
         return ApkParser.parse(apkFile)
     }
@@ -253,6 +270,17 @@ class ApkInstaller(private val storeDir: File) {
             ?.mapNotNull { runCatching { ApkParser.parse(it) }.getOrNull() }
             .orEmpty()
 
+    /** The stored R18 flag of an installed APK, written here if the metadata predates it or the APK. */
+    fun isNsfw(meta: ApkMetadata): Boolean {
+        val f = storeFile(metaDir, "${meta.packageName}.properties")
+        val props = Properties()
+        if (f.isFile) f.inputStream().use { props.load(it) }
+        val stored = props.getProperty("isNsfw")?.takeIf { props.getProperty("sha256") == meta.sha256 }
+        if (stored != null) return stored.toBoolean()
+        saveMetadata(meta)
+        return DesktopExtensionLoader.isNsfw(meta.metaData)
+    }
+
     fun hasDex(apkFile: File): Boolean = runCatching {
         ZipFile(apkFile).use { zip ->
             zip.entries().asSequence().any { it.name.endsWith(".dex") }
@@ -260,13 +288,14 @@ class ApkInstaller(private val storeDir: File) {
     }.getOrDefault(false)
 
     private fun saveMetadata(meta: ApkMetadata) {
-        val f = File(metaDir, "${meta.packageName}.properties")
+        val f = storeFile(metaDir, "${meta.packageName}.properties")
         val props = Properties().apply {
             setProperty("packageName", meta.packageName)
             setProperty("versionName", meta.versionName)
             setProperty("versionCode", meta.versionCode.toString())
             setProperty("sha256", meta.sha256)
             setProperty("signerSha256", meta.signerSha256.joinToString(","))
+            setProperty("isNsfw", DesktopExtensionLoader.isNsfw(meta.metaData).toString())
         }
         f.outputStream().use { props.store(it, "KomaKit Desktop APK metadata") }
     }

@@ -2,6 +2,7 @@
 
 use crate::app::{AppCtx, ReaderTarget};
 use crate::model::{ChapterItem, MangaItem};
+use crate::sidecar::MangaRef;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -35,6 +36,7 @@ pub fn build_updates_view(ctx: &AppCtx) -> gtk4::Box {
     let summary_lbl = gtk4::Label::new(Some("Check your library for the latest chapters."));
     summary_lbl.set_xalign(0.0);
     summary_lbl.set_hexpand(true);
+    summary_lbl.set_wrap(true);
     summary_lbl.add_css_class("dim-label");
     bar.append(&summary_lbl);
 
@@ -63,7 +65,7 @@ pub fn build_updates_view(ctx: &AppCtx) -> gtk4::Box {
     scroll.set_child(Some(&list_box));
 
     let empty = adw::StatusPage::builder()
-        .icon_name("view-refresh-symbolic")
+        .icon_name("kk-refresh-symbolic")
         .title("No updates checked yet")
         .description("Click Check for Updates to fetch the latest chapter for each library entry.")
         .vexpand(true)
@@ -101,8 +103,7 @@ pub fn build_updates_view(ctx: &AppCtx) -> gtk4::Box {
                     .chapters(
                         &manga.package_name,
                         &manga.source_id,
-                        &manga.url,
-                        &manga.title,
+                        MangaRef::from(&manga),
                     )
                     .map(|chs| chs.into_iter().next())
                     .map_err(|e| e.to_string());

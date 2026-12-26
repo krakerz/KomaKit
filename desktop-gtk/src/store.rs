@@ -3,9 +3,13 @@
 use crate::model::{
     AppStateData, Category, ExtensionRepo, MangaItem, ReadingProgress, RepoExtensionEntry,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use std::fmt;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current unix timestamp in milliseconds.
@@ -36,6 +40,86 @@ pub fn default_home_dir() -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct StateStore {
     state_path: PathBuf,
+    /// Set when a damaged state file could not be preserved, so it must not be overwritten.
+    read_only: Arc<AtomicBool>,
+}
+
+/// What [`StateStore::load`] had to do about a damaged state file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recovery {
+    RestoredFromBackup,
+    StartedFresh {
+        kept_as: String,
+    },
+    /// The damaged file could be neither renamed nor copied; saving is disabled.
+    NotPreserved,
+}
+
+impl fmt::Display for Recovery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RestoredFromBackup => f.write_str("State file was damaged, restored from backup"),
+            Self::StartedFresh { kept_as } => write!(
+                f,
+                "State file was damaged, started fresh; the damaged file was kept as {kept_as}"
+            ),
+            Self::NotPreserved => f.write_str(
+                "State file is damaged and could not be copied aside; changes will not be saved",
+            ),
+        }
+    }
+}
+
+enum ReadState {
+    Good(Box<AppStateData>, Vec<u8>),
+    Missing,
+    Damaged,
+}
+
+fn read_state(path: &Path) -> ReadState {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return ReadState::Missing,
+        Err(err) => {
+            tracing::error!("reading {}: {err}", path.display());
+            return ReadState::Damaged;
+        }
+    };
+    match serde_json::from_slice(&raw) {
+        Ok(data) => ReadState::Good(Box::new(data), raw),
+        Err(err) => {
+            tracing::error!("parsing {}: {err}", path.display());
+            ReadState::Damaged
+        }
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Moves a damaged file out of the way (copying if it can't be renamed) and returns its new name.
+fn set_aside(path: &Path) -> io::Result<String> {
+    let target = with_suffix(path, &format!(".corrupt-{}", now_ms()));
+    if let Err(err) = fs::rename(path, &target) {
+        tracing::warn!("renaming {}: {err}; copying instead", path.display());
+        fs::copy(path, &target)?;
+    }
+    Ok(target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
+/// Replaces `path` durably: temp file, fsync, rename.
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = with_suffix(path, ".tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)
 }
 
 impl StateStore {
@@ -43,15 +127,62 @@ impl StateStore {
     pub fn new(home_dir: &Path) -> Self {
         Self {
             state_path: home_dir.join("gtk-state.json"),
+            read_only: Arc::default(),
         }
     }
 
-    pub fn load(&self) -> AppStateData {
-        let Ok(raw) = fs::read_to_string(&self.state_path) else {
-            return seed_defaults(AppStateData::default());
-        };
-        let parsed = serde_json::from_str::<AppStateData>(&raw).unwrap_or_default();
-        seed_defaults(parsed)
+    /// Reads the state, falling back to the last good backup if the file is damaged. A damaged
+    /// file is kept under a `.corrupt-<unix ms>` name.
+    #[must_use]
+    pub fn load(&self) -> (AppStateData, Option<Recovery>) {
+        let backup = with_suffix(&self.state_path, ".bak");
+        match read_state(&self.state_path) {
+            ReadState::Good(data, raw) => {
+                if let Err(err) = write_synced(&backup, &raw) {
+                    tracing::warn!("refreshing {}: {err}", backup.display());
+                }
+                (seed_defaults(*data), None)
+            }
+            ReadState::Missing => (seed_defaults(AppStateData::default()), None),
+            ReadState::Damaged => {
+                let kept = set_aside(&self.state_path);
+                let restored = match read_state(&backup) {
+                    ReadState::Good(data, raw) => Some((*data, raw)),
+                    ReadState::Missing => None,
+                    ReadState::Damaged => {
+                        if let Err(err) = set_aside(&backup) {
+                            tracing::error!("preserving {}: {err}", backup.display());
+                        }
+                        None
+                    }
+                };
+                let recovery = match &kept {
+                    Err(err) => {
+                        tracing::error!("preserving {}: {err}", self.state_path.display());
+                        self.read_only.store(true, Ordering::Release);
+                        Recovery::NotPreserved
+                    }
+                    Ok(_) if restored.is_some() => Recovery::RestoredFromBackup,
+                    Ok(name) => Recovery::StartedFresh {
+                        kept_as: name.clone(),
+                    },
+                };
+                let data = match restored {
+                    Some((data, raw)) => {
+                        // Put the main file back now: if nothing gets saved this session, the
+                        // next start would otherwise see no state and later overwrite the backup.
+                        if kept.is_ok()
+                            && let Err(err) = write_synced(&self.state_path, &raw)
+                        {
+                            tracing::error!("restoring {}: {err}", self.state_path.display());
+                        }
+                        data
+                    }
+                    None => AppStateData::default(),
+                };
+                (seed_defaults(data), Some(recovery))
+            }
+        }
     }
 
     /// Writes state atomically via temp file + rename.
@@ -59,6 +190,9 @@ impl StateStore {
     /// # Errors
     /// Returns an error if creating the directory, serializing JSON, or writing fails.
     pub fn save(&self, data: &AppStateData) -> Result<()> {
+        if self.read_only.load(Ordering::Acquire) {
+            bail!("the damaged state file could not be preserved, not overwriting it");
+        }
         if let Some(parent) = self.state_path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating state dir {}", parent.display()))?;
@@ -187,6 +321,15 @@ pub fn remove_library_manga(data: &mut AppStateData, key: &str) {
         .retain(|k, _| !k.starts_with(&format!("{key}::")));
 }
 
+/// Page to reopen a chapter at: the last one read, or the start if it is unread or finished.
+#[must_use]
+pub fn resume_page(data: &AppStateData, manga_key: &str, chapter_url: &str) -> usize {
+    data.progress
+        .get(&ReadingProgress::key(manga_key, chapter_url))
+        .filter(|p| !p.completed)
+        .map_or(0, |p| p.page_index)
+}
+
 pub fn save_progress(data: &mut AppStateData, progress: ReadingProgress) {
     let key = ReadingProgress::key(&progress.manga_key, &progress.chapter_url);
     data.progress.insert(key, progress);
@@ -244,10 +387,104 @@ mod tests {
             status: 1,
             category_ids: vec![a.id, b.id],
             added_at_ms: 1,
+            memo: None,
         });
 
         delete_category(&mut data, a.id);
         assert_eq!(data.prefs.default_category_id, None);
         assert_eq!(data.library[0].category_ids, vec![b.id]);
+    }
+
+    /// A store in a fresh temp directory, removed on drop.
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "komakit-store-{name}-{}-{}",
+                std::process::id(),
+                now_ms()
+            ));
+            fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn write(&self, file: &str, bytes: &[u8]) {
+            fs::write(self.0.join(file), bytes).expect("write");
+        }
+
+        fn read(&self, file: &str) -> Vec<u8> {
+            fs::read(self.0.join(file)).expect("read")
+        }
+
+        fn corrupt_copies(&self, of: &str) -> Vec<Vec<u8>> {
+            let prefix = format!("{of}.corrupt-");
+            fs::read_dir(&self.0)
+                .expect("read dir")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(&prefix))
+                .map(|n| self.read(&n))
+                .collect()
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const MAIN: &str = "gtk-state.json";
+    const BAK: &str = "gtk-state.json.bak";
+    const GOOD: &[u8] = br#"{"trusted_packages":["en.kept"]}"#;
+
+    #[test]
+    fn normal_load_refreshes_the_backup() {
+        let home = TempHome::new("normal");
+        home.write(MAIN, GOOD);
+        home.write(BAK, b"{}");
+        let (data, recovery) = StateStore::new(&home.0).load();
+        assert_eq!(recovery, None);
+        assert!(data.trusted_packages.contains("en.kept"));
+        assert_eq!(home.read(BAK), GOOD);
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let home = TempHome::new("missing");
+        let (data, recovery) = StateStore::new(&home.0).load();
+        assert_eq!(recovery, None);
+        assert!(data.trusted_packages.is_empty());
+    }
+
+    #[test]
+    fn damaged_file_is_restored_from_backup() {
+        for (name, damaged) in [("corrupt", &b"{\"libr"[..]), ("empty", &b""[..])] {
+            let home = TempHome::new(name);
+            home.write(MAIN, damaged);
+            home.write(BAK, GOOD);
+            let store = StateStore::new(&home.0);
+            let (data, recovery) = store.load();
+            assert_eq!(recovery, Some(Recovery::RestoredFromBackup), "{name}");
+            assert!(data.trusted_packages.contains("en.kept"), "{name}");
+            assert_eq!(home.corrupt_copies(MAIN), vec![damaged.to_vec()], "{name}");
+            // Restored even if the session never saves.
+            assert_eq!(store.load().1, None, "{name}");
+            assert_eq!(home.read(BAK), GOOD, "{name}");
+        }
+    }
+
+    #[test]
+    fn both_damaged_starts_fresh_and_keeps_the_bytes() {
+        let home = TempHome::new("both");
+        home.write(MAIN, b"not json");
+        home.write(BAK, b"also not json");
+        let (data, recovery) = StateStore::new(&home.0).load();
+        assert!(data.trusted_packages.is_empty());
+        let Some(Recovery::StartedFresh { kept_as }) = recovery else {
+            panic!("unexpected {recovery:?}");
+        };
+        assert_eq!(home.read(&kept_as), b"not json");
+        assert_eq!(home.corrupt_copies(BAK), vec![b"also not json".to_vec()]);
     }
 }

@@ -282,6 +282,76 @@ class PluginOverlayControllerTest {
         controller.prefetchProgress.value shouldBe null
     }
 
+    @Test
+    fun `suppressed plugin emits Hidden and skips processPage, onPagePrefetch and prefetchChapter`() = runTest {
+        val plugin = FakePlugin()
+        val controller = PluginOverlayController(
+            handlesFor = { flowOf(listOf(handle(plugin, "p"))) },
+            scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            decode = { _, _ -> null },
+            isChapterPrefetchEnabled = { true },
+            initialSuppressedPlugins = setOf("p"),
+        )
+        val p0 = page(0)
+        val flow = controller.overlay(p0) { context(0) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+
+        flow.value shouldBe PageOverlayState.Hidden
+        controller.barState.value.available shouldBe true
+        controller.prefetch(listOf(page(1) to context(1)))
+        controller.prefetchChapter(chapterId = 10, pages = listOf(p0)) { context(it.index) }
+        advanceUntilIdle()
+
+        plugin.processed shouldHaveSize 0
+        plugin.prefetchCalls shouldBe 0
+    }
+
+    @Test
+    fun `unsuppressing a suppressed plugin triggers processPage`() = runTest {
+        val plugin = FakePlugin()
+        val controller = PluginOverlayController(
+            handlesFor = { flowOf(listOf(handle(plugin, "p"))) },
+            scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            decode = { _, _ -> null },
+            initialSuppressedPlugins = setOf("p"),
+        )
+        val flow = controller.overlay(page(0)) { context(0) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+        flow.value shouldBe PageOverlayState.Hidden
+        plugin.processed shouldHaveSize 0
+
+        controller.setPluginSuppressed("p", false)
+        advanceUntilIdle()
+
+        flow.value.shouldBeInstanceOf<PageOverlayState.Ready>()
+        plugin.processed shouldBe listOf(0)
+    }
+
+    @Test
+    fun `suppressing one of two plugins leaves the other active`() = runTest {
+        val first = FakePlugin()
+        val second = FakePlugin()
+        val controller = PluginOverlayController(
+            handlesFor = { flowOf(listOf(handle(first, "p"), handle(second, "q"))) },
+            scope = backgroundScope + UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            decode = { _, _ -> null },
+            initialSuppressedPlugins = setOf("p"),
+        )
+        val flow = controller.overlay(page(0)) { context(0) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
+        advanceUntilIdle()
+
+        first.processed shouldHaveSize 0
+        second.processed shouldBe listOf(0)
+        val ready = flow.value.shouldBeInstanceOf<PageOverlayState.Ready>()
+        ready.boxes.single().pluginId shouldBe "q"
+    }
+
     private companion object {
         const val STOP_TIMEOUT_MS = 5_000L
 

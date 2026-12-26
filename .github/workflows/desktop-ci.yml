@@ -153,6 +153,14 @@ jobs:
         shell: pwsh
         run: '"CARGO_HOME=$env:RUNNER_TEMP\cargo-home" >> $env:GITHUB_ENV'
 
+      # Cargo rebuilds everything when any line of `rustc -vV` changes, but
+      # rust-cache keys on version and commit only, and MSYS2 updates LLVM under
+      # the same Rust: the outdated cache then stays an exact hit and is never
+      # replaced. RUST* variables are part of rust-cache's key.
+      - name: Put the full toolchain version in the cache key
+        shell: msys2 {0}
+        run: echo "RUST_CACHE_TOOLCHAIN=$(rustc -vV | tr '\n' ' ')" >> "$GITHUB_ENV"
+
       - name: Set up Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -261,6 +269,8 @@ jobs:
 
           - Linux x86_64: `komakit-desktop-linux-x86_64.tar.gz`
           - Windows x86_64: `komakit-desktop-windows-x86_64.zip`
+
+          Both need Java 25 or newer, found through `JAVA_HOME` or `PATH`.
           EOF
 
       - name: Draft release

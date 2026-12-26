@@ -1,36 +1,57 @@
 package eu.kanade.presentation.more.settings.screen.plugins
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import cafe.adriel.voyager.core.model.rememberScreenModel
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.presentation.category.visualName
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.more.settings.LocalPreferenceHighlighted
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
+import eu.kanade.presentation.more.settings.widget.PreferenceGroupHeader
+import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.delay
 import rie_zel.komakit.plugin.api.model.SettingItem
 import rie_zel.komakit.plugin.api.model.SettingOption
 import rie_zel.komakit.plugin.api.model.SettingValue
+import tachiyomi.domain.category.model.Category
+import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
@@ -52,6 +73,7 @@ class PluginSettingsScreen(val pluginId: String) : Screen {
             onBack = navigator::pop,
             onUpdate = screenModel::update,
             onClearCache = screenModel::clearCache,
+            onUpdateAutoEnableCategories = screenModel::updateAutoEnableCategories,
         )
     }
 }
@@ -62,6 +84,7 @@ internal fun PluginSettingsContent(
     onBack: () -> Unit,
     onUpdate: (String, SettingValue) -> Unit,
     onClearCache: () -> Unit = {},
+    onUpdateAutoEnableCategories: (Set<String>) -> Unit = {},
 ) {
     val title = when (state) {
         is PluginSettingsState.Loaded -> state.name
@@ -139,9 +162,97 @@ internal fun PluginSettingsContent(
                             )
                         }
                     }
+
+                    if (state.showAutoEnableCategories) {
+                        item(key = "host:auto_enable_header") {
+                            PreferenceGroupHeader(title = stringResource(KMR.strings.plugin_auto_enable_header))
+                        }
+                        item(key = "host:auto_enable_categories") {
+                            AutoEnableCategoriesItem(
+                                categories = state.categories,
+                                selectedIds = state.autoEnableCategoryIds,
+                                onConfirm = onUpdateAutoEnableCategories,
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AutoEnableCategoriesItem(
+    categories: ImmutableList<Category>,
+    selectedIds: ImmutableSet<String>,
+    onConfirm: (Set<String>) -> Unit,
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    val selectedLabels = selectedIds
+        .mapNotNull { id -> categories.find { it.id.toString() == id } }
+        .sortedBy { it.order }
+        .map { it.visualName }
+    val subtitle = if (selectedLabels.isEmpty()) {
+        stringResource(KMR.strings.plugin_auto_enable_categories_all)
+    } else {
+        selectedLabels.joinToString()
+    }
+
+    TextPreferenceWidget(
+        title = stringResource(KMR.strings.plugin_auto_enable_categories),
+        subtitle = subtitle,
+        onPreferenceClick = { showDialog = true },
+    )
+
+    if (showDialog) {
+        var draft by remember(selectedIds) { mutableStateOf(selectedIds.toSet()) }
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(text = stringResource(KMR.strings.plugin_auto_enable_categories)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    categories.forEach { category ->
+                        val id = category.id.toString()
+                        val checked = id in draft
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    draft = if (checked) draft - id else draft + id
+                                }
+                                .padding(vertical = MaterialTheme.padding.extraSmall),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    draft = if (isChecked) draft + id else draft - id
+                                },
+                            )
+                            Text(
+                                text = category.visualName,
+                                modifier = Modifier.padding(start = MaterialTheme.padding.small),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onConfirm(draft)
+                        showDialog = false
+                    },
+                ) {
+                    Text(text = stringResource(MR.strings.action_ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text(text = stringResource(MR.strings.action_cancel))
+                }
+            },
+        )
     }
 }
 

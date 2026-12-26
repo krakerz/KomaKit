@@ -6,6 +6,7 @@ description = "Native GTK4/Libadwaita desktop frontend for KomaKit with JVM side
 
 [dependencies]
 anyhow = "1"
+futures-channel = "0.3"
 gtk4 = { version = "0.9", features = ["v4_14"] }
 libadwaita = { version = "0.7", features = ["v1_5"] }
 serde = { version = "1", features = ["derive"] }
@@ -13,7 +14,10 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "gif"] }
+prost = "0.13"
+flate2 = "1"
 ureq = { version = "2", features = ["json"] }
+siphasher = "1"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

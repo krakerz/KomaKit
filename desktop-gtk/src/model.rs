@@ -44,16 +44,41 @@ pub struct RepoExtensionEntry {
     pub repo_base_url: String,
     #[serde(default)]
     pub repo_name: String,
+    /// Absolute icon URL (extension-store indexes).
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// Absolute jar URL (extension-store indexes); currently unused.
+    #[serde(default)]
+    pub jar_url: Option<String>,
 }
 
 impl RepoExtensionEntry {
     #[must_use]
     pub fn apk_download_url(&self) -> String {
+        if self.apk.starts_with("http://") || self.apk.starts_with("https://") {
+            return self.apk.clone();
+        }
         format!(
             "{}/apk/{}",
             self.repo_base_url.trim_end_matches('/'),
             self.apk.trim_start_matches('/')
         )
+    }
+
+    /// File name to save the APK under (last path segment of the APK URL).
+    #[must_use]
+    pub fn apk_file_name(&self) -> String {
+        let last = self
+            .apk
+            .split(['?', '#'])
+            .next()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or_default();
+        if last.is_empty() {
+            format!("{}-{}.apk", self.pkg, self.code)
+        } else {
+            last.to_owned()
+        }
     }
 
     #[must_use]
@@ -91,6 +116,9 @@ pub struct ExtensionInfo {
     pub loaded: bool,
     #[serde(default)]
     pub is_nsfw: bool,
+    /// Part of the sidecar itself: nothing to trust, load or uninstall.
+    #[serde(default)]
+    pub built_in: bool,
     #[serde(default)]
     pub sources: Vec<SourceInfo>,
 }
@@ -116,6 +144,8 @@ pub struct SourceInfo {
     pub supports_latest: bool,
     #[serde(default)]
     pub is_configurable: bool,
+    #[serde(default)]
+    pub home_url: Option<String>,
 }
 
 /// Manga summary or detailed entry.
@@ -143,6 +173,9 @@ pub struct MangaItem {
     pub category_ids: Vec<u64>,
     #[serde(default)]
     pub added_at_ms: u64,
+    /// Source data that must go back with every request about this title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<serde_json::Value>,
 }
 
 impl MangaItem {
@@ -174,6 +207,18 @@ pub struct MangasPage {
     pub mangas: Vec<MangaItem>,
 }
 
+/// Package name of the sidecar's built-in local source.
+pub const LOCAL_PACKAGE: &str = "rie_zel.komakit.local";
+
+/// Where the local source reads its titles from.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDir {
+    pub path: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChapterItem {
@@ -195,6 +240,7 @@ pub struct PageItem {
     pub index: i32,
     #[serde(default)]
     pub url: String,
+    /// Empty if the source has to look it up when the page is fetched.
     pub image_url: String,
 }
 
@@ -520,4 +566,131 @@ pub struct PluginDescribeReply {
     pub api_version: i32,
     pub load_time_ms: i64,
     pub describe_json: String,
+}
+
+/// Kind of browser check a source asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeKind {
+    Cloudflare,
+    AwsWaf,
+    AwsWafCaptcha,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Details of a browser check requested by a source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Challenge {
+    pub url: String,
+    pub host: String,
+    pub kind: ChallengeKind,
+}
+
+/// A Chromium-based browser executable found for interactive checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserInfo {
+    pub name: String,
+    pub path: String,
+}
+
+/// Lifecycle state of a browser session in the sidecar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Running,
+    Solved,
+    Done,
+    Cancelled,
+    TimedOut,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Purpose of a browser session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserPurpose {
+    Challenge,
+    Site,
+}
+
+/// Active or recently finished browser session reported by the sidecar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSession {
+    pub id: u64,
+    pub state: SessionState,
+    pub url: String,
+    pub host: String,
+    pub purpose: BrowserPurpose,
+    #[serde(default)]
+    pub finishes_itself: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Browser detection status and current session returned by `browser.status` / `browser.set_path`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserStatus {
+    #[serde(default)]
+    pub browser: Option<BrowserInfo>,
+    #[serde(default)]
+    pub configured_path: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub session: Option<BrowserSession>,
+}
+
+#[cfg(test)]
+mod browser_model_tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_session_state_and_unknown() {
+        let cases = [
+            ("running", SessionState::Running),
+            ("solved", SessionState::Solved),
+            ("done", SessionState::Done),
+            ("cancelled", SessionState::Cancelled),
+            ("timed_out", SessionState::TimedOut),
+            ("failed", SessionState::Failed),
+            ("some_future_state", SessionState::Unknown),
+        ];
+        for (raw, expected) in cases {
+            let parsed: SessionState =
+                serde_json::from_value(serde_json::json!(raw)).expect("parse state");
+            assert_eq!(parsed, expected, "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn parses_unknown_challenge_kind() {
+        let parsed: ChallengeKind =
+            serde_json::from_value(serde_json::json!("new_waf")).expect("parse kind");
+        assert_eq!(parsed, ChallengeKind::Unknown);
+    }
+
+    #[test]
+    fn parses_browser_status_without_browser() {
+        let raw = serde_json::json!({
+            "browser": null,
+            "configuredPath": null,
+            "error": "No Chromium-based browser found",
+            "session": null
+        });
+        let status: BrowserStatus = serde_json::from_value(raw).expect("parse status");
+        assert!(status.browser.is_none());
+        assert!(status.configured_path.is_none());
+        assert_eq!(
+            status.error.as_deref(),
+            Some("No Chromium-based browser found")
+        );
+        assert!(status.session.is_none());
+    }
 }

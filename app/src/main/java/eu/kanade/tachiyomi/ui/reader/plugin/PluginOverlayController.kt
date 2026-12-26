@@ -61,10 +61,12 @@ class PluginOverlayController(
     private val maxEntries: Int = MAX_ENTRIES,
     private val maxBytes: Long = MAX_BYTES,
     private val isChapterPrefetchEnabled: (String) -> Boolean = { false },
+    initialSuppressedPlugins: Set<String> = emptySet(),
 ) {
 
     private val contentType = MutableStateFlow(ContentType.MANGA)
     private val visible = MutableStateFlow(true)
+    private val suppressedPlugins = MutableStateFlow(initialSuppressedPlugins)
 
     /** Bumped on every cache change so page flows re-merge. */
     private val version = MutableStateFlow(0)
@@ -99,6 +101,27 @@ class PluginOverlayController(
         visible.update { !it }
     }
 
+    fun setPluginSuppressed(pluginId: String, suppressed: Boolean) {
+        val changed = synchronized(lock) {
+            val before = suppressedPlugins.value
+            val after = if (suppressed) before + pluginId else before - pluginId
+            suppressedPlugins.value = after
+            before != after
+        }
+        if (changed && suppressed) {
+            invalidatePlugin(pluginId)
+        }
+    }
+
+    fun setSuppressedPlugins(pluginIds: Set<String>) {
+        val newlySuppressed = synchronized(lock) {
+            val before = suppressedPlugins.value
+            suppressedPlugins.value = pluginIds
+            pluginIds - before
+        }
+        newlySuppressed.forEach { invalidatePlugin(it) }
+    }
+
     /**
      * The merged overlay state of [page] over all active plugins. [context] is called on the IO
      * dispatcher, once per subscription; processing starts at most once per plugin and page.
@@ -115,7 +138,8 @@ class PluginOverlayController(
             lastWindow = window
         }
         val contexts = pages.map { it.second }
-        handles.value.forEach { handle ->
+        val suppressed = suppressedPlugins.value
+        handles.value.filterNot { it.id in suppressed }.forEach { handle ->
             scope.launch(ioDispatcher) {
                 try {
                     handle.api.onPagePrefetch(contexts)
@@ -142,7 +166,8 @@ class PluginOverlayController(
         if (chapterId == activeChapterPrefetchId && chapterPrefetchJob?.isActive == true) return
         chapterPrefetchJob?.cancel()
         activeChapterPrefetchId = chapterId
-        val enabledHandles = handles.value.filter { isChapterPrefetchEnabled(it.id) }
+        val suppressed = suppressedPlugins.value
+        val enabledHandles = handles.value.filter { it.id !in suppressed && isChapterPrefetchEnabled(it.id) }
         if (enabledHandles.isEmpty()) {
             mutablePrefetchProgress.value = null
             return
@@ -292,8 +317,12 @@ class PluginOverlayController(
     }
 
     private fun buildPageFlow(page: ReaderPage, context: () -> PageContext?): StateFlow<PageOverlayState> =
-        combine(handles, visible) { current, shown -> current to shown }
-            .flatMapLatest { (current, shown) -> pageStates(page, context, current, shown) }
+        combine(handles, visible, suppressedPlugins) { current, shown, suppressed ->
+            Triple(current, shown, suppressed)
+        }
+            .flatMapLatest { (current, shown, suppressed) ->
+                pageStates(page, context, current.filterNot { it.id in suppressed }, shown)
+            }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), PageOverlayState.Hidden)
 

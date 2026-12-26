@@ -2,6 +2,7 @@
 
 use crate::app::{AppCtx, ReaderTarget, RefreshSlot, relative_time};
 use crate::model::{ChapterItem, ReadingProgress};
+use crate::store::resume_page;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -52,7 +53,7 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
     scroll.set_child(Some(&list_box));
 
     let empty = adw::StatusPage::builder()
-        .icon_name("document-open-recent-symbolic")
+        .icon_name("kk-history-symbolic")
         .title("No reading history")
         .description("Chapters you open in the reader will appear here.")
         .vexpand(true)
@@ -162,6 +163,11 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                         let prog_c = prog.clone();
                         let manga_c = manga.clone();
                         Rc::new(move || {
+                            let initial_page = resume_page(
+                                &ctx_r.data.borrow(),
+                                &prog_c.manga_key,
+                                &prog_c.chapter_url,
+                            );
                             let ch = ChapterItem {
                                 url: prog_c.chapter_url.clone(),
                                 name: prog_c.chapter_name.clone(),
@@ -174,11 +180,7 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                                 manga: manga_c.clone(),
                                 chapters: vec![ch],
                                 chapter_index: 0,
-                                initial_page: if prog_c.completed {
-                                    0
-                                } else {
-                                    prog_c.page_index
-                                },
+                                initial_page,
                                 mode: default_mode,
                             });
                         })
@@ -205,7 +207,7 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                     row.add_suffix(&read_btn);
                 }
 
-                let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+                let del_btn = gtk4::Button::from_icon_name("kk-delete-symbolic");
                 del_btn.add_css_class("flat");
                 del_btn.set_valign(gtk4::Align::Center);
                 let ctx_d = ctx_c.clone();

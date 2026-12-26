@@ -164,6 +164,8 @@ class PluginHost(private val context: Application, preferenceStore: PreferenceSt
 
     fun settingValue(id: String, item: SettingItem): Preference<SettingValue> = preferences.setting(id, item)
 
+    fun autoEnableCategories(id: String): Preference<Set<String>> = preferences.autoEnableCategories(id)
+
     /** Persists the value and pushes every value of the plugin to it. */
     suspend fun updateSetting(id: String, key: String, value: SettingValue) {
         val schema = settingsSchema(id) ?: return

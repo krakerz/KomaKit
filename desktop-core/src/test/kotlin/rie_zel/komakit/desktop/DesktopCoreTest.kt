@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.webkit.CookieManager
+import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -37,15 +38,13 @@ import rie_zel.komakit.desktop.apk.ApkInstaller
 import rie_zel.komakit.desktop.apk.ApkMetadata
 import rie_zel.komakit.desktop.apk.ApkParser
 import rie_zel.komakit.desktop.apk.ApkValidationException
-import rie_zel.komakit.desktop.network.CloudflareChallengeInterceptor
-import rie_zel.komakit.desktop.network.CloudflareChallengeSolver
+import rie_zel.komakit.desktop.network.ChallengeRequiredException
 import rie_zel.komakit.desktop.network.SharedCookieStore
 import rie_zel.komakit.desktop.plugin.LoadedPlugin
 import rie_zel.komakit.desktop.plugin.PluginCallException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 class DesktopCoreTest {
 
@@ -59,6 +58,39 @@ class DesktopCoreTest {
         assertThrows(ApkValidationException::class.java) {
             installer.install(fakeApk)
         }
+    }
+
+    @Test
+    fun `package name validation rejects traversal and accepts normal names`() {
+        listOf(
+            "../../x",
+            "a/../b.c",
+            "../x",
+            "a.b/c",
+            "a..b",
+            ".a.b",
+            "a.b.",
+            "single",
+            "1a.b",
+            "a b.c",
+            "",
+        ).forEach { assertFalse(ApkParser.isValidPackageName(it), it) }
+        listOf(
+            "eu.kanade.tachiyomi.extension.en.asurascans",
+            "rie_zel.komakit.plugin",
+            "a.b",
+        ).forEach { assertTrue(ApkParser.isValidPackageName(it), it) }
+    }
+
+    @Test
+    fun `uninstall rejects traversal names and leaves outside files alone`() {
+        val store = File(tempDir, "store")
+        val installer = ApkInstaller(store)
+        val outside = File(store, "x.apk").apply { writeText("keep") }
+        assertFalse(installer.uninstall("../x"))
+        assertTrue(outside.exists())
+        assertEquals(null, installer.getInstalled("../x"))
+        assertEquals(null, installer.getInstalledApkFile("../x"))
     }
 
     @Test
@@ -90,59 +122,32 @@ class DesktopCoreTest {
     }
 
     @Test
-    fun `cloudflare challenge coalesces parallel requests per host`() {
-        val store = SharedCookieStore()
-        val solveCalls = AtomicInteger(0)
-        val attemptCount = AtomicInteger(0)
-
-        val solver = CloudflareChallengeSolver { url, _, cs ->
-            solveCalls.incrementAndGet()
-            Thread.sleep(100)
-            cs.setCookieString(url.toString(), "cf_clearance=ok; Path=/; Max-Age=3600")
-            true
-        }
-
+    fun `parallel requests to a challenging host fail at once`() {
         val client = OkHttpClient.Builder()
-            .cookieJar(store)
-            .addInterceptor(CloudflareChallengeInterceptor(store, { "TestUA/1.0" }, solver))
+            .addInterceptor(CloudflareInterceptor {})
             .addInterceptor { chain ->
-                attemptCount.incrementAndGet()
-                val req = chain.request()
-                val hasClearance = store.loadForRequest(req.url).any { it.name == "cf_clearance" }
-                if (hasClearance) {
-                    Response.Builder()
-                        .request(req)
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK")
-                        .body("cleared".toResponseBody("text/plain".toMediaType()))
-                        .build()
-                } else {
-                    Response.Builder()
-                        .request(req)
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(403)
-                        .message("Forbidden")
-                        .header("server", "cloudflare")
-                        .header("cf-mitigated", "challenge")
-                        .body("Just a moment...".toResponseBody("text/html".toMediaType()))
-                        .build()
-                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(403)
+                    .message("Forbidden")
+                    .header("cf-mitigated", "challenge")
+                    .body("Just a moment...".toResponseBody("text/html".toMediaType()))
+                    .build()
             }
             .build()
 
         val exec = Executors.newFixedThreadPool(4)
         try {
-            val futures = (1..4).map { idx ->
-                exec.submit<Int> {
-                    client.newCall(Request.Builder().url("https://cf.example.test/page/$idx").build())
-                        .execute()
-                        .use { it.code }
+            val urls = (1..4).map { "https://cf.example.test/page/$it" }
+            val futures = urls.map { url ->
+                exec.submit<String> {
+                    assertThrows(ChallengeRequiredException::class.java) {
+                        client.newCall(Request.Builder().url(url).build()).execute()
+                    }.challenge.url.toString()
                 }
             }
-            val codes = futures.map { it.get() }
-            assertEquals(listOf(200, 200, 200, 200), codes)
-            assertEquals(1, solveCalls.get(), "Parallel requests should share one Cloudflare challenge")
+            assertEquals(urls, futures.map { it.get() })
         } finally {
             exec.shutdownNow()
         }

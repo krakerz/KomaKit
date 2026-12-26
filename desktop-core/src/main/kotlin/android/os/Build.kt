@@ -28,6 +28,7 @@ class LocaleList(vararg locales: Locale) {
 }
 
 object Build {
+    const val ID: String = "komakit-desktop"
     const val MANUFACTURER: String = "Desktop"
     const val BRAND: String = "KomaKit"
     const val MODEL: String = "Desktop"
