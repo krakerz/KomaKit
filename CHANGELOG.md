@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.2.0] — 2026-12-27
+
+### Added
+- Log files that also record crashes, with a button to open their folder (Settings → Troubleshooting)
+
+### Fixed
+- Windows: the app no longer crashes at start on some PCs with a real graphics card
+- Windows: no terminal window opens next to the app anymore
+- Windows: `komakit-gtk.exe` has the KomaKit icon
+
 ## [0.7.1] — 2026-12-27
 
 ### Changed

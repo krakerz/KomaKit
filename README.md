@@ -97,6 +97,8 @@ Download the archive for your system from the [latest desktop release](https://g
 | `komakit-desktop-linux-x86_64.tar.gz` | Run `komakit-desktop/komakit-gtk` (needs GTK 4.14+ and Libadwaita 1.5+ installed) |
 | `komakit-desktop-windows-x86_64.zip` | Run `komakit-desktop\komakit-gtk.exe` |
 
+If the app closes or misbehaves, attach the newest log file to your report. The folder is `%APPDATA%\KomaKit\logs` on Windows and `~/.komakit-desktop/logs` on Linux.
+
 ## Building from source
 
 From a clean clone, with the Android SDK configured via `ANDROID_HOME` or `sdk.dir` in `local.properties`:

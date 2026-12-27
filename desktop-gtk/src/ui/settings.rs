@@ -426,6 +426,26 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     sys_group.add(&cache_row);
     page.add(&sys_group);
 
+    let logs_group = adw::PreferencesGroup::builder()
+        .title("Troubleshooting")
+        .build();
+    let logs_row = adw::ActionRow::builder()
+        .title("Log files")
+        .subtitle("Attach the newest one when you report a problem")
+        .build();
+    let logs_btn = gtk4::Button::with_label("Open folder");
+    logs_btn.set_valign(gtk4::Align::Center);
+    {
+        let ctx = ctx.clone();
+        logs_btn.connect_clicked(move |_| {
+            let dir = crate::logging::log_dir(&crate::store::default_home_dir());
+            open_folder(&ctx, &dir.to_string_lossy());
+        });
+    }
+    logs_row.add_suffix(&logs_btn);
+    logs_group.add(&logs_row);
+    page.add(&logs_group);
+
     // Backup & Restore group
     let backup_group = adw::PreferencesGroup::builder()
         .title("Backup &amp; Restore")
