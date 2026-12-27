@@ -1,0 +1,459 @@
+name: Desktop build
+# Called by desktop-ci.yml for every PR push, as the fallback build on main and
+# as the cache warm-up there: one definition, so a PR builds exactly what a
+# release ships.
+on:
+  workflow_call:
+    inputs:
+      save-cache:
+        description: Save the Gradle and Rust caches (main only; PRs never save)
+        type: boolean
+        default: false
+      upload:
+        description: Upload the bundles as desktop-linux-<tree> and desktop-windows-<tree>
+        type: boolean
+        default: true
+      skip-if-cached:
+        description: Probe the cache keys first and skip each OS whose caches are both there (cache warm-up)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  probe-linux:
+    name: Probe cache (Linux)
+    if: inputs.skip-if-cached
+    # Pinned image, 2026-12-21; ships GTK 4.14 + Libadwaita 1.5 matching Cargo.toml.
+    runs-on: ubuntu-24.04
+    outputs:
+      cache-hit: ${{ steps.gradle.outputs.cache-hit == 'true' && steps.rust.outputs.cache-hit == 'true' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      # Same key as the linux job below.
+      - name: Look up Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          lookup-only: true
+          key: gradle-desktop-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+
+      # Same inputs and RUST*/CARGO* environment as the linux job below: both
+      # are part of the key.
+      - name: Look up the Rust cache
+        id: rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-linux-release
+          lookup-only: true
+          save-if: false
+
+  linux:
+    name: Desktop (Linux x86_64)
+    needs: probe-linux
+    # Runs when the probe is skipped (normal builds) or missed.
+    if: ${{ !cancelled() && needs.probe-linux.outputs.cache-hit != 'true' }}
+    # Pinned image, 2026-12-21; ships GTK 4.14 + Libadwaita 1.5 matching Cargo.toml.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+
+      - name: Restore Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-desktop-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          restore-keys: gradle-desktop-${{ runner.os }}-
+
+      - name: Install GTK4 and Libadwaita dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            pkg-config
+
+      - name: Set up Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-linux-release
+          save-if: ${{ inputs.save-cache }}
+
+      - name: Allow Chromium user-namespace sandbox
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          which chromium chromium-browser google-chrome-stable google-chrome || true
+
+      - name: Test and stage JVM sidecar
+        run: ./gradlew :desktop-core:test :desktop-core:installDist
+
+      # Release profile everywhere, so dependencies compile (and get cached) once.
+      - name: Format, lint, build, and test desktop-gtk
+        working-directory: desktop-gtk
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -q -- -D warnings
+          cargo build --release --locked
+          cargo test --release --locked
+
+      - name: Stage desktop bundle
+        run: |
+          rm -rf dist && mkdir -p dist/komakit-desktop
+          cp desktop-gtk/target/release/komakit-gtk dist/komakit-desktop/
+          cp -r desktop-core/build/install/desktop-core dist/komakit-desktop/desktop-core-sidecar
+          "$JAVA_HOME/bin/jlink" \
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+            --add-modules java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs \
+            --output dist/komakit-desktop/desktop-core-sidecar/jre
+          du -sh dist/komakit-desktop/desktop-core-sidecar/jre
+
+      - name: Smoke-test bundled sidecar (ping)
+        run: |
+          set -euo pipefail
+          jre="$PWD/dist/komakit-desktop/desktop-core-sidecar/jre"
+          sidecar="$PWD/dist/komakit-desktop/desktop-core-sidecar/bin/desktop-core"
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$jre/bin/java" -version
+          out="$(printf '{"id":1,"method":"ping","params":{}}\n' | \
+            env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$sidecar" sidecar)"
+          echo "$out"
+          printf '%s\n' "$out" | grep -q '"ok":true'
+          printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
+
+      - name: Package early preview tarball
+        if: inputs.upload
+        run: |
+          tar -C dist -czf komakit-desktop-linux-x86_64.tar.gz komakit-desktop
+          ls -lh komakit-desktop-linux-x86_64.tar.gz
+
+      # On its own line, so a failing git fails the step instead of naming the
+      # artifact without a tree.
+      - name: Resolve the tree
+        id: tree
+        if: inputs.upload
+        shell: bash
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Upload desktop artifact
+        if: inputs.upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-linux-${{ steps.tree.outputs.tree }}
+          path: komakit-desktop-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      # A running daemon still writes to the caches while they are archived.
+      # Only the cache depends on this, so a failure must not fail the build.
+      - name: Stop Gradle before saving its cache
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: ./gradlew --stop
+
+      # Saved only on an exact-key miss, so it never collides with an existing key.
+      - name: Save Gradle cache
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
+
+  probe-windows:
+    name: Probe cache (Windows)
+    if: inputs.skip-if-cached
+    runs-on: windows-latest
+    outputs:
+      cache-hit: ${{ steps.gradle.outputs.cache-hit == 'true' && steps.rust.outputs.cache-hit == 'true' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      # Same key as the windows job below.
+      - name: Look up Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          lookup-only: true
+          key: gradle-desktop-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+
+      # Only what rust-cache needs to compute its key. `cache: false`: another
+      # package set would save a second MSYS2 cache.
+      - name: Set up MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: false
+          install: mingw-w64-ucrt-x86_64-rust
+
+      - name: Point cargo's home at the cache
+        shell: pwsh
+        run: '"CARGO_HOME=$env:RUNNER_TEMP\cargo-home" >> $env:GITHUB_ENV'
+
+      # Cargo rebuilds everything when any line of `rustc -vV` changes, but
+      # rust-cache keys on version and commit only, and MSYS2 updates LLVM under
+      # the same Rust: the outdated cache then stays an exact hit and is never
+      # replaced. RUST* variables are part of rust-cache's key.
+      - name: Put the full toolchain version in the cache key
+        shell: msys2 {0}
+        run: echo "RUST_CACHE_TOOLCHAIN=$(rustc -vV | tr '\n' ' ')" >> "$GITHUB_ENV"
+
+      # Same inputs and RUST*/CARGO* environment as the windows job below: both
+      # are part of the key.
+      - name: Look up the Rust cache
+        id: rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-windows-release
+          cmd-format: msys2 -c "{0}"
+          lookup-only: true
+          save-if: false
+
+  windows:
+    name: Desktop (Windows x86_64)
+    needs: probe-windows
+    # Runs when the probe is skipped (normal builds) or missed.
+    if: ${{ !cancelled() && needs.probe-windows.outputs.cache-hit != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+
+      - name: Restore Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-desktop-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          restore-keys: gradle-desktop-${{ runner.os }}-
+
+      - name: Test and stage JVM sidecar
+        shell: pwsh
+        run: .\gradlew.bat :desktop-core:test :desktop-core:installDist
+
+      - name: Set up MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-ntldd
+
+      - name: Point cargo's home at the cache
+        shell: pwsh
+        run: '"CARGO_HOME=$env:RUNNER_TEMP\cargo-home" >> $env:GITHUB_ENV'
+
+      # Cargo rebuilds everything when any line of `rustc -vV` changes, but
+      # rust-cache keys on version and commit only, and MSYS2 updates LLVM under
+      # the same Rust: the outdated cache then stays an exact hit and is never
+      # replaced. RUST* variables are part of rust-cache's key.
+      - name: Put the full toolchain version in the cache key
+        shell: msys2 {0}
+        run: echo "RUST_CACHE_TOOLCHAIN=$(rustc -vV | tr '\n' ' ')" >> "$GITHUB_ENV"
+
+      - name: Set up Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-windows-release
+          cmd-format: msys2 -c "{0}"
+          save-if: ${{ inputs.save-cache }}
+
+      # Release profile everywhere, so dependencies compile (and get cached) once.
+      - name: Build and test desktop-gtk
+        shell: msys2 {0}
+        working-directory: desktop-gtk
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked
+
+      - name: Bundle runtime DLLs and sidecar
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          out="dist/komakit-desktop"
+          rm -rf dist && mkdir -p "$out/share/glib-2.0" "$out/share/icons"
+          cp desktop-gtk/target/release/komakit-gtk.exe "$out/"
+          cp -r desktop-core/build/install/desktop-core "$out/desktop-core-sidecar"
+
+          # The MSYS2 DLLs a binary needs, recursively. ntldd prints Windows
+          # paths (D:\a\...\ucrt64\bin\x.dll), hence cygpath.
+          deps() {
+            ntldd -R "$@" 2>/dev/null \
+              | sed -n 's/.*=> \(.*\.dll\) (0x.*/\1/p' \
+              | tr '\\' '/' \
+              | while read -r dll; do
+                  dll="$(cygpath -u "$dll")"
+                  case "$dll" in /ucrt64/bin/*) echo "$dll" ;; esac
+                done | sort -u
+          }
+          for dll in $(deps "$out/komakit-gtk.exe"); do cp -u "$dll" "$out/"; done
+
+          # gdk-pixbuf's image loaders (SVG icons) are loaded at run time, so no
+          # binary lists them. GTK looks for lib/ and share/ next to its DLLs.
+          pixbuf="lib/gdk-pixbuf-2.0/2.10.0"
+          mkdir -p "$out/$pixbuf"
+          cp -r "/ucrt64/$pixbuf/loaders" "$out/$pixbuf/"
+          for dll in $(deps "$out/$pixbuf"/loaders/*.dll); do cp -u "$dll" "$out/"; done
+          (cd "$out" && GDK_PIXBUF_MODULEDIR="$pixbuf/loaders" gdk-pixbuf-query-loaders > "$pixbuf/loaders.cache")
+
+          cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
+          cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
+          mkdir -p "$out/share/icons/hicolor"
+          cp /ucrt64/share/icons/hicolor/index.theme "$out/share/icons/hicolor/"
+
+      # Without its DLLs the exe can't start on a PC without MSYS2 (desktop 0.1.0).
+      - name: Check that no runtime DLL is missing
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          out="dist/komakit-desktop"
+          test -f "$out/libgtk-4-1.dll"
+          test -f "$out/libadwaita-1-0.dll"
+          missing=0
+          for bin in "$out"/*.exe "$out"/*.dll "$out"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll; do
+            for dll in $(objdump -p "$bin" | sed -n 's/.*DLL Name: //p' | tr -d '\r'); do
+              if [ -f "/ucrt64/bin/$dll" ] && [ ! -f "$out/$dll" ]; then
+                echo "::error::$(basename "$bin") needs $dll, which isn't bundled"
+                missing=1
+              fi
+            done
+          done
+          echo "$(ls "$out"/*.dll | wc -l) DLLs bundled"
+          exit "$missing"
+
+      - name: Bundle minimal Java 25 runtime (jlink)
+        shell: pwsh
+        run: |
+          & "$env:JAVA_HOME\bin\jlink.exe" `
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
+            --add-modules "java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs" `
+            --output "dist/komakit-desktop/desktop-core-sidecar/jre"
+          if ($LASTEXITCODE -ne 0) { throw "jlink failed with exit code $LASTEXITCODE" }
+
+      - name: Smoke-test bundled sidecar (ping)
+        shell: pwsh
+        run: |
+          $env:JAVA_HOME = ""
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Push-Location "dist/komakit-desktop/desktop-core-sidecar"
+          try {
+            $out = '{"id":1,"method":"ping","params":{}}' | & .\jre\bin\java.exe '@bin\desktop-core.args' sidecar
+            $exit = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          Write-Output $out
+          if ($exit -ne 0) { throw "Sidecar ping exited with code $exit" }
+          if (-not ($out -match '"ok"\s*:\s*true')) { throw "Sidecar ping missing ok:true: $out" }
+          if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Sidecar ping missing javaVersion 25.x: $out" }
+
+      - name: Archive Windows preview zip
+        if: inputs.upload
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/komakit-desktop -DestinationPath komakit-desktop-windows-x86_64.zip -Force
+          Get-Item komakit-desktop-windows-x86_64.zip | Select-Object Name, Length
+
+      # On its own line, so a failing git fails the step instead of naming the
+      # artifact without a tree. Git Bash: MSYS2 has no git.
+      - name: Resolve the tree
+        id: tree
+        if: inputs.upload
+        shell: bash
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Upload desktop artifact
+        if: inputs.upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows-${{ steps.tree.outputs.tree }}
+          path: komakit-desktop-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      # Windows can't read a file another process has locked: with a daemon still
+      # running, tar failed on the caches' *.lock files ("Device or resource busy")
+      # and nothing was ever saved. `--stop` only covers Gradle's own daemons, not
+      # Kotlin's, so wait briefly, end what is left and delete the lock files
+      # (Gradle recreates them on demand).
+      # Only the cache depends on this, so a failure must not fail the build.
+      - name: Stop Gradle before saving its cache
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .\gradlew.bat --stop
+          function Get-Daemon {
+            Get-CimInstance Win32_Process -Filter "Name = 'java.exe'" |
+              Where-Object CommandLine -Match 'GradleDaemon|GradleWorkerMain|KotlinCompileDaemon'
+          }
+          $deadline = (Get-Date).AddSeconds(15)
+          while ((Get-Daemon) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+          foreach ($daemon in Get-Daemon) {
+            Write-Output "Ending leftover daemon $($daemon.ProcessId)"
+            Stop-Process -Id $daemon.ProcessId -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id $daemon.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+          }
+          Get-ChildItem "$HOME\.gradle\caches" -Recurse -Force -File -Filter *.lock | Remove-Item -Force
+
+      # Saved only on an exact-key miss, so it never collides with an existing key.
+      - name: Save Gradle cache
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}

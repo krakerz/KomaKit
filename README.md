@@ -6,9 +6,12 @@
 
 **A standalone Android manga reader based on Komikku, built around a modular plugin system.**
 
-[![Latest Release](https://img.shields.io/github/v/release/krakerz/KomaKit?style=for-the-badge&logo=github&label=Release&color=7EC8E3)](https://github.com/krakerz/KomaKit/releases/latest)
+<!-- Android, desktop and plugin releases share one release page, so badges and links filter by tag.
+     GitHub's tag search needs the major version: change "v0" in the links when a component reaches 1.0. -->
+[![Android release](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=v*&style=for-the-badge&logo=android&logoColor=white&label=Android&color=7EC8E3)](https://github.com/krakerz/KomaKit/releases?q=tag%3Av0&expanded=true)
+[![Desktop release](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=desktop-v*&style=for-the-badge&include_prereleases&logo=gtk&logoColor=white&label=Desktop&color=7EC8E3)](https://github.com/krakerz/KomaKit/releases?q=tag%3Adesktop-v0&expanded=true)
 [![Downloads](https://img.shields.io/github/downloads/krakerz/KomaKit/total?style=for-the-badge&logo=android&logoColor=white&label=Downloads&color=4A5A6A)](https://github.com/krakerz/KomaKit/releases)
-[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/krakerz/KomaKit/releases/latest)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/krakerz/KomaKit/releases?q=tag%3Av0&expanded=true)
 [![License](https://img.shields.io/github/license/krakerz/KomaKit?style=for-the-badge&label=License&color=5C7CFA)](LICENSE)
 
 [Installation](#installation) • [Features](#features) • [Plugins](#modular-plugin-system) • [Building](#building-from-source) • [FAQ](#faq)
@@ -48,7 +51,7 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 |---|---|---|
 | **Plugin API & template** | [krakerz/komakit-plugin-api](https://github.com/krakerz/komakit-plugin-api) | Available |
 | **Fukidashi live-translation plugin** | [krakerz/Fukidashi-Server](https://github.com/krakerz/Fukidashi-Server) | Available (OCR + live translation + server-typeset overlays) |
-| **KomaKit Desktop** | This repo (`desktop-core/`, `desktop-gtk/`) | Early preview (Linux GTK4/Libadwaita + JVM sidecar; not yet released) |
+| **KomaKit Desktop** | This repo (`desktop-core/`, `desktop-gtk/`) | Early preview (Linux and Windows, GTK4/Libadwaita + JVM sidecar) |
 | **Novel reading support** | Planned (Phase 2) | Planned |
 
 ## Dependencies
@@ -62,7 +65,17 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 
 ## Installation
 
-1. Open [GitHub Releases](https://github.com/krakerz/KomaKit/releases/latest) and download the APK matching your device:
+| Download | Latest version | Notes |
+|---|---|---|
+| **KomaKit for Android** | [![Android](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=v*&label=Android)](https://github.com/krakerz/KomaKit/releases?q=tag%3Av0&expanded=true) | The main app |
+| **KomaKit Desktop** | [![Desktop](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=desktop-v*&include_prereleases&label=Desktop)](https://github.com/krakerz/KomaKit/releases?q=tag%3Adesktop-v0&expanded=true) | Early preview for Linux and Windows (x86_64) |
+| **MyAnimeList plugin** | [![MyAnimeList](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=plugin-mal-v*&label=MyAnimeList)](https://github.com/krakerz/KomaKit/releases?q=tag%3Aplugin-mal-v0&expanded=true) | Built into the Android app; the APK is only for updates |
+| **AniList plugin** | [![AniList](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=plugin-anilist-v*&label=AniList)](https://github.com/krakerz/KomaKit/releases?q=tag%3Aplugin-anilist-v0&expanded=true) | Built into the Android app; the APK is only for updates |
+| **Fukidashi plugin** | [![Fukidashi](https://img.shields.io/github/v/release/krakerz/Fukidashi-Server?label=Fukidashi)](https://github.com/krakerz/Fukidashi-Server/releases/latest) | Optional live translation, from its own repository |
+
+### Android
+
+1. Open the [latest Android release](https://github.com/krakerz/KomaKit/releases?q=tag%3Av0&expanded=true) and download the APK matching your device:
 
 | File | Device ABI |
 |---|---|
@@ -74,6 +87,15 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 
 2. Install the APK on your Android device (allow installing from your browser/file manager if prompted).
 3. *(Optional)* Install external plugins such as the **Fukidashi** plugin APK from [Fukidashi-Server Releases](https://github.com/krakerz/Fukidashi-Server/releases/latest), then enable and trust it under **More → Settings → Plugins**.
+
+### Desktop (early preview)
+
+Download the archive for your system from the [latest desktop release](https://github.com/krakerz/KomaKit/releases?q=tag%3Adesktop-v0&expanded=true) and unpack it. A Java runtime is included.
+
+| File | How to start |
+|---|---|
+| `komakit-desktop-linux-x86_64.tar.gz` | Run `komakit-desktop/komakit-gtk` (needs GTK 4.14+ and Libadwaita 1.5+ installed) |
+| `komakit-desktop-windows-x86_64.zip` | Run `komakit-desktop\komakit-gtk.exe` |
 
 ## Building from source
 
@@ -127,7 +149,7 @@ GitHub Actions drafts an Android release from `CHANGELOG.md` on every push to `m
 <details>
 <summary>Build and run KomaKit Desktop from source</summary>
 
-The desktop frontend (`desktop-gtk/`, native Rust GTK4/Libadwaita over the crash-isolated `desktop-core/` JVM sidecar) is still in **early development** and does not have published releases yet.
+The desktop frontend (`desktop-gtk/`, native Rust GTK4/Libadwaita over the crash-isolated `desktop-core/` JVM sidecar) is still in **early development**. Preview builds are on the [release page](https://github.com/krakerz/KomaKit/releases?q=tag%3Adesktop-v0&expanded=true).
 
 Prebuilt Linux and Windows preview archives bundle a minimal `jlink` Java 25 runtime, so they run out of the box without installing Java separately. Building from source still requires Rust (2024 edition), GTK **4.14+**, Libadwaita **1.5+**, `pkg-config`, and JDK **25**:
 

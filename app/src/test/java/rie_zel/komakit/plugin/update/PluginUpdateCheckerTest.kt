@@ -93,4 +93,24 @@ class PluginUpdateCheckerTest {
         pickUpdate(rel.copy(version = "plugin-mal-v0.1.0"), prefixed, PluginOrigin.Bundled) shouldBe null
         pickUpdate(rel.copy(version = "v0.2.0"), prefixed, PluginOrigin.Bundled) shouldBe null
     }
+
+    @Test
+    fun `each plugin only finds the highest version of its own tag`() {
+        val releases = listOf(
+            release("v9.0.0"),
+            release("desktop-v8.0.0"),
+            release("plugin-anilist-v0.3.0"),
+            release("plugin-mal-v0.2.0"),
+            release("plugin-mal-v0.10.0"),
+            release("plugin-mal-v0.11.0").copy(preRelease = true),
+            release("plugin-mal-v0.12.0").copy(draft = true),
+            release("plugin-mal-vnext"),
+        )
+        val mal = KnownPluginReleases.single { it.tagPrefix == "plugin-mal-v" }
+        val anilist = KnownPluginReleases.single { it.tagPrefix == "plugin-anilist-v" }
+
+        pickRelease(releases, mal)?.version shouldBe "plugin-mal-v0.10.0"
+        pickRelease(releases, anilist)?.version shouldBe "plugin-anilist-v0.3.0"
+        pickRelease(releases.take(2), mal) shouldBe null
+    }
 }

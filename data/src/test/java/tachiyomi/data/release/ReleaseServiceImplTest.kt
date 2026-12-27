@@ -100,7 +100,7 @@ class ReleaseServiceImplTest {
         val service = createService(payload) { requestedUrl = it }
         val latest = service.latest(arguments())
 
-        requestedUrl shouldBe "https://api.github.com/repos/krakerz/KomaKit/releases?per_page=15"
+        requestedUrl shouldBe "https://api.github.com/repos/krakerz/KomaKit/releases?per_page=100"
         latest?.version shouldBe "v2.0.0"
         latest?.downloadLink shouldBe "https://example.com/v2.0.0-foss.apk"
     }
@@ -188,5 +188,21 @@ class ReleaseServiceImplTest {
 
         val service = createService(payload)
         service.releaseNotes(arguments()).shouldBeEmpty()
+    }
+
+    @Test
+    fun `only the Android app's own tags are used`() = runTest {
+        fun entry(tag: String) = """
+            {
+              "tag_name": "$tag", "body": "notes", "html_url": "https://example.com/$tag",
+              "prerelease": false, "draft": false,
+              "assets": [{"name": "$tag-foss.apk", "browser_download_url": "https://example.com/$tag.apk"}]
+            }
+        """.trimIndent()
+        val tags = listOf("desktop-v3.0.0", "plugin-mal-v4.0.0", "vnext", "v2.0.0", "v1.10.1", "r1234")
+        val service = createService(tags.joinToString(",", "[", "]") { entry(it) })
+
+        service.latest(arguments())?.version shouldBe "v2.0.0"
+        service.releaseNotes(arguments()).map { it.version } shouldContainExactly listOf("v2.0.0", "v1.10.1", "r1234")
     }
 }
