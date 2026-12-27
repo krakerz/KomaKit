@@ -80,9 +80,12 @@ sealed class Preference {
                 { v, e -> subtitle?.format(e[v]) },
             override val icon: ImageVector? = null,
             override val enabled: Boolean = true,
+            /** Called when the entry that is already active is picked again. Without it, that tap does nothing. */
+            val onReselected: ((value: T) -> Unit)? = null,
             override val onValueChanged: suspend (value: T) -> Boolean = { true },
         ) : PreferenceItem<T, Boolean>() {
             internal fun internalSet(value: Any) = preference.set(value as T)
+            internal val internalOnReselected get() = onReselected as ((Any?) -> Unit)?
             internal suspend fun internalOnValueChanged(value: Any) = onValueChanged(value as T)
 
             @Composable

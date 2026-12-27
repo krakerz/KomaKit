@@ -129,13 +129,13 @@ GitHub Actions drafts an Android release from `CHANGELOG.md` on every push to `m
 
 The desktop frontend (`desktop-gtk/`, native Rust GTK4/Libadwaita over the crash-isolated `desktop-core/` JVM sidecar) is still in **early development** and does not have published releases yet.
 
-Requires Rust (2024 edition), GTK **4.14+**, Libadwaita **1.5+**, `pkg-config`, and JDK **25**:
+Prebuilt Linux and Windows preview archives bundle a minimal `jlink` Java 25 runtime, so they run out of the box without installing Java separately. Building from source still requires Rust (2024 edition), GTK **4.14+**, Libadwaita **1.5+**, `pkg-config`, and JDK **25**:
 
 ```bash
 ./scripts/build-desktop.sh --release --run
 ```
 
-Run `./scripts/build-desktop.sh --test` to run `:desktop-core:test`, `cargo fmt --check`, `cargo clippy`, and `cargo test`.
+Pass `--bundle-jre` (e.g. `./scripts/build-desktop.sh --release --bundle-jre`) to embed the minimal `jlink` Java 25 runtime locally, or `--test` to run `:desktop-core:test`, `cargo fmt --check`, `cargo clippy`, and `cargo test`.
 
 </details>
 

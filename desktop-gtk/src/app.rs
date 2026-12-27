@@ -1,5 +1,6 @@
 //! Shared GTK application context and background-thread dispatch helper.
 
+use crate::cache::DesktopCache;
 use crate::model::{AppStateData, ChapterItem, ExtensionInfo, MangaItem, ReaderMode};
 use crate::sidecar::{CancelToken, SidecarClient};
 use crate::store::StateStore;
@@ -44,6 +45,7 @@ pub struct ReaderTarget {
 #[derive(Clone)]
 pub struct AppCtx {
     pub store: StateStore,
+    pub cache: DesktopCache,
     pub data: Rc<RefCell<AppStateData>>,
     pub sidecar: Rc<RefCell<SidecarClient>>,
     pub extensions: Rc<RefCell<Vec<ExtensionInfo>>>,
@@ -570,10 +572,117 @@ pub struct DecodedImage {
     pub rgba: Vec<u8>,
 }
 
+/// Applies plugin-supplied rendering adjustments to a decoded page image.
+/// Returns `img` unchanged with zero overhead when the config is a no-op.
+#[must_use]
+pub fn apply_render_config(
+    mut img: image::DynamicImage,
+    cfg: &crate::model::ReaderRenderConfig,
+) -> image::DynamicImage {
+    let contrast_noop = (cfg.contrast - 1.0).abs() < 1e-3;
+    let brightness_noop = cfg.brightness.abs() < 1e-3;
+    if !cfg.invert_colors && !cfg.grayscale && contrast_noop && brightness_noop && !cfg.crop_borders
+    {
+        return img;
+    }
+
+    if cfg.crop_borders {
+        img = crop_uniform_borders(img);
+    }
+
+    if cfg.grayscale {
+        img = img.grayscale();
+    }
+
+    if cfg.invert_colors || !contrast_noop || !brightness_noop {
+        let mut lut = [0u8; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let mut v = if contrast_noop && brightness_noop {
+                i as f32 / 255.0
+            } else {
+                ((i as f32 / 255.0 - 0.5) * cfg.contrast + 0.5 + cfg.brightness).clamp(0.0, 1.0)
+            };
+            if cfg.invert_colors {
+                v = 1.0 - v;
+            }
+            *slot = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        let mut rgba = img.into_rgba8();
+        for px in rgba.pixels_mut() {
+            px.0[0] = lut[usize::from(px.0[0])];
+            px.0[1] = lut[usize::from(px.0[1])];
+            px.0[2] = lut[usize::from(px.0[2])];
+        }
+        img = image::DynamicImage::ImageRgba8(rgba);
+    }
+
+    img
+}
+
+/// Trims uniform near-white (`>= 245`) or near-black (`<= 10`) outer margins,
+/// up to 12% per edge, always leaving at least 50% of the original width and height.
+fn crop_uniform_borders(img: image::DynamicImage) -> image::DynamicImage {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w < 4 || h < 4 {
+        return img;
+    }
+    let is_border_px = |px: &image::Rgba<u8>| {
+        let [r, g, b, a] = px.0;
+        if a < 16 {
+            return true;
+        }
+        (r >= 245 && g >= 245 && b >= 245) || (r <= 10 && g <= 10 && b <= 10)
+    };
+    let row_uniform = |y: u32| (0..w).all(|x| is_border_px(rgba.get_pixel(x, y)));
+    let col_uniform =
+        |x: u32, top: u32, bot: u32| (top..bot).all(|y| is_border_px(rgba.get_pixel(x, y)));
+
+    let max_trim_x = ((w as f32 * 0.12) as u32).min(w / 4);
+    let max_trim_y = ((h as f32 * 0.12) as u32).min(h / 4);
+
+    let mut top = 0u32;
+    while top < max_trim_y && row_uniform(top) {
+        top += 1;
+    }
+    let mut bottom = h;
+    while h - bottom < max_trim_y && bottom > top + 1 && row_uniform(bottom - 1) {
+        bottom -= 1;
+    }
+    let mut left = 0u32;
+    while left < max_trim_x && col_uniform(left, top, bottom) {
+        left += 1;
+    }
+    let mut right = w;
+    while w - right < max_trim_x && right > left + 1 && col_uniform(right - 1, top, bottom) {
+        right -= 1;
+    }
+
+    let new_w = right.saturating_sub(left);
+    let new_h = bottom.saturating_sub(top);
+    if (left == 0 && top == 0 && right == w && bottom == h) || new_w * 2 < w || new_h * 2 < h {
+        return img;
+    }
+    img.crop_imm(left, top, new_w, new_h)
+}
+
 /// Decodes WebP, PNG, JPEG, or GIF from disk without relying on system `gdk-pixbuf` loaders.
+#[allow(dead_code)]
 pub fn decode_image_file(path: &str) -> anyhow::Result<DecodedImage> {
+    decode_image_file_with_render(path, None)
+}
+
+/// Like [`decode_image_file`], applying an optional plugin [`crate::model::ReaderRenderConfig`].
+pub fn decode_image_file_with_render(
+    path: &str,
+    cfg: Option<&crate::model::ReaderRenderConfig>,
+) -> anyhow::Result<DecodedImage> {
     let reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    let rgba = reader.decode()?.to_rgba8();
+    let mut img = reader.decode()?;
+    if let Some(cfg) = cfg {
+        img = apply_render_config(img, cfg);
+    }
+    let rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     Ok(DecodedImage {
         width: w as i32,
@@ -584,12 +693,25 @@ pub fn decode_image_file(path: &str) -> anyhow::Result<DecodedImage> {
 
 /// Like [`decode_image_file`], but scales the image down to `max_width(width, height)` pixels
 /// when it is wider than that. Also returns the source dimensions.
+#[allow(dead_code)]
 pub fn decode_image_scaled(
     path: &str,
     max_width: impl FnOnce(u32, u32) -> u32,
 ) -> anyhow::Result<(DecodedImage, u32, u32)> {
+    decode_image_scaled_with_render(path, None, max_width)
+}
+
+/// Like [`decode_image_scaled`], applying an optional plugin [`crate::model::ReaderRenderConfig`].
+pub fn decode_image_scaled_with_render(
+    path: &str,
+    cfg: Option<&crate::model::ReaderRenderConfig>,
+    max_width: impl FnOnce(u32, u32) -> u32,
+) -> anyhow::Result<(DecodedImage, u32, u32)> {
     let reader = image::ImageReader::open(path)?.with_guessed_format()?;
     let mut img = reader.decode()?;
+    if let Some(cfg) = cfg {
+        img = apply_render_config(img, cfg);
+    }
     let (width, height) = (img.width(), img.height());
     let target = max_width(width, height).max(1);
     if target < width {
@@ -834,5 +956,65 @@ mod tests {
             .send(Box::new(move || tx.send(()).expect("send")))
             .expect("queue");
         rx.recv_timeout(Duration::from_secs(5)).expect("job ran");
+    }
+
+    #[test]
+    fn apply_render_config_handles_noop_invert_grayscale_lut_and_crop() {
+        use crate::model::ReaderRenderConfig;
+        use image::{DynamicImage, Rgba, RgbaImage};
+
+        let solid = RgbaImage::from_pixel(20, 20, Rgba([100, 150, 200, 255]));
+        let noop = apply_render_config(
+            DynamicImage::ImageRgba8(solid.clone()),
+            &ReaderRenderConfig::default(),
+        );
+        assert_eq!(noop.to_rgba8().get_pixel(0, 0).0, [100, 150, 200, 255]);
+
+        let inverted = apply_render_config(
+            DynamicImage::ImageRgba8(solid.clone()),
+            &ReaderRenderConfig {
+                invert_colors: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(inverted.to_rgba8().get_pixel(0, 0).0, [155, 105, 55, 255]);
+
+        let gray = apply_render_config(
+            DynamicImage::ImageRgba8(solid.clone()),
+            &ReaderRenderConfig {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+        let gpx = gray.to_rgba8().get_pixel(0, 0).0;
+        assert_eq!(gpx[0], gpx[1]);
+        assert_eq!(gpx[1], gpx[2]);
+        assert_eq!(gpx[3], 255);
+
+        let contrasted = apply_render_config(
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba([200, 200, 200, 255]))),
+            &ReaderRenderConfig {
+                contrast: 1.5,
+                brightness: 0.1,
+                ..Default::default()
+            },
+        );
+        assert!(contrasted.to_rgba8().get_pixel(0, 0).0[0] > 200);
+
+        let mut bordered = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 255]));
+        for y in 6..94 {
+            for x in 6..94 {
+                bordered.put_pixel(x, y, Rgba([80, 90, 100, 255]));
+            }
+        }
+        let cropped = apply_render_config(
+            DynamicImage::ImageRgba8(bordered),
+            &ReaderRenderConfig {
+                crop_borders: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(cropped.width(), 88);
+        assert_eq!(cropped.height(), 88);
     }
 }

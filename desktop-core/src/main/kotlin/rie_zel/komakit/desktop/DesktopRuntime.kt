@@ -24,6 +24,8 @@ import rie_zel.komakit.desktop.network.Challenge
 import rie_zel.komakit.desktop.network.SharedCookieStore
 import rie_zel.komakit.desktop.network.saveTo
 import rie_zel.komakit.desktop.plugin.DesktopPluginLoader
+import rie_zel.komakit.desktop.plugin.DesktopPluginManager
+import rie_zel.komakit.plugin.api.PluginContract
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import java.io.File
@@ -49,6 +51,11 @@ class DesktopRuntime(
     private val webViewPages = WebViewPages(browserHost, networkHelper.cookieStore)
     val extLoader = DesktopExtensionLoader(dexConverter, allowNsfw = true)
     val pluginLoader = DesktopPluginLoader(dexConverter, File(homeDir, "plugins"))
+    val pluginManager = DesktopPluginManager(
+        homeDir = homeDir,
+        pluginLoader = pluginLoader,
+        networkClient = networkHelper.client,
+    )
     val libraryStore = DesktopLibraryStore(homeDir)
     val coverCacheDir = File(homeDir, "cover-cache").apply { mkdirs() }
     val localSource = LocalSource(homeDir)
@@ -57,6 +64,7 @@ class DesktopRuntime(
 
     init {
         homeDir.mkdirs()
+        System.setProperty(PluginContract.SYSTEM_PROPERTY_PLATFORM, "desktop")
         // PDFBox would write its font list to the user's home.
         System.setProperty("pdfbox.fontcache", hostContext.getCacheDir().path)
         WebView.install(webViewPages)
@@ -125,10 +133,12 @@ class DesktopRuntime(
             val size = file.length()
             if (file.isFile && file.delete()) removed += size
         }
+        removed += pluginManager.clearPayloadCacheDir()
         return removed
     }
 
     fun close() {
+        runCatching { pluginManager.close() }
         browserSessions.close()
         webViewPages.close()
         browserHost.close()

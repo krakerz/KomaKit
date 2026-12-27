@@ -18,7 +18,17 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.sourcePreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -46,12 +56,18 @@ import rie_zel.komakit.desktop.network.Challenge
 import rie_zel.komakit.desktop.network.ChallengeKind
 import rie_zel.komakit.desktop.network.ChallengeRequiredException
 import rie_zel.komakit.desktop.network.saveTo
+import rie_zel.komakit.desktop.plugin.DesktopPluginInfo
+import rie_zel.komakit.desktop.plugin.DesktopPluginReleaseCheck
+import rie_zel.komakit.desktop.plugin.PluginCallException
+import rie_zel.komakit.plugin.api.ipc.PluginJson
+import rie_zel.komakit.plugin.api.model.SettingValue
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.PrintStream
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.system.exitProcess
 
 /**
@@ -67,6 +83,8 @@ object SidecarServer {
         explicitNulls = false
     }
 
+    private val extMutex = Mutex()
+
     fun run(homeDir: File = DesktopRuntime.defaultHomeDir()) {
         // Explicit UTF-8: both streams follow the locale charset, but the Rust client reads UTF-8.
         val protocolOut = PrintStream(FileOutputStream(FileDescriptor.out), false, Charsets.UTF_8)
@@ -75,24 +93,32 @@ object SidecarServer {
         System.setOut(System.err)
 
         val runtime = DesktopRuntime(homeDir)
-        val loadedByPkg = LinkedHashMap<String, LoadedExtension>()
-        val apkByPkg = LinkedHashMap<String, File>()
+        val loadedByPkg = ConcurrentHashMap<String, LoadedExtension>()
+        val apkByPkg = ConcurrentHashMap<String, File>()
 
         // Pre-index already-installed APKs without loading dex yet (fast startup).
         for (meta in runtime.installer.listInstalled()) {
             runtime.installer.getInstalledApkFile(meta.packageName)?.let { apkByPkg[meta.packageName] = it }
         }
 
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val inFlight = ConcurrentHashMap.newKeySet<Job>()
         val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
         while (true) {
             val line = reader.readLine() ?: break
-            val response = respond(runtime, loadedByPkg, apkByPkg, line) ?: continue
-            synchronized(protocolOut) {
-                protocolOut.println(json.encodeToString(response))
-                protocolOut.flush()
+            val job = scope.launch {
+                val response = respondAsync(runtime, loadedByPkg, apkByPkg, line) ?: return@launch
+                synchronized(protocolOut) {
+                    protocolOut.println(json.encodeToString(response))
+                    protocolOut.flush()
+                }
             }
+            inFlight.add(job)
+            job.invokeOnCompletion { inFlight.remove(job) }
         }
 
+        runBlocking { inFlight.toList().joinAll() }
+        scope.cancel()
         runtime.close()
         exitProcess(0)
     }
@@ -103,17 +129,32 @@ object SidecarServer {
         loadedByPkg: MutableMap<String, LoadedExtension>,
         apkByPkg: MutableMap<String, File>,
         line: String,
+    ): JsonObject? = runBlocking {
+        respondAsync(runtime, loadedByPkg, apkByPkg, line)
+    }
+
+    /** Async version of [respond] so [run] can dispatch requests concurrently. */
+    internal suspend fun respondAsync(
+        runtime: DesktopRuntime,
+        loadedByPkg: MutableMap<String, LoadedExtension>,
+        apkByPkg: MutableMap<String, File>,
+        line: String,
     ): JsonObject? {
         if (line.isBlank()) return null
         val req = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null
         val id = req["id"] ?: JsonNull
         val method = req["method"]?.jsonPrimitive?.content.orEmpty()
         val params = req["params"] as? JsonObject ?: JsonObject(emptyMap())
+        val isPluginOrPing = method.startsWith("plugin.") || method == "ping"
 
-        runtime.lastChallenge.set(null)
         return try {
-            val result = runBlocking {
+            val result = if (isPluginOrPing) {
                 dispatch(runtime, loadedByPkg, apkByPkg, method, params)
+            } else {
+                extMutex.withLock {
+                    runtime.lastChallenge.set(null)
+                    dispatch(runtime, loadedByPkg, apkByPkg, method, params)
+                }
             }
             buildJsonObject {
                 put("id", id)
@@ -125,13 +166,22 @@ object SidecarServer {
                 .mapNotNull { it.message?.takeIf(String::isNotBlank) }
                 .firstOrNull()
                 ?: e.javaClass.simpleName
+            val pluginErr = generateSequence(e) { it.cause }.take(50)
+                .filterIsInstance<PluginCallException>().firstOrNull()
             // Limited, because an extension's exceptions may cause each other in a circle.
-            val challenge = generateSequence(e) { it.cause }.take(50)
-                .filterIsInstance<ChallengeRequiredException>().firstOrNull()?.challenge
-                ?: runtime.lastChallenge.get()
+            val challenge = if (isPluginOrPing) {
+                null
+            } else {
+                generateSequence(e) { it.cause }.take(50)
+                    .filterIsInstance<ChallengeRequiredException>().firstOrNull()?.challenge
+                    ?: runtime.lastChallenge.get()
+            }
             buildJsonObject {
                 put("id", id)
                 put("ok", false)
+                if (pluginErr != null) {
+                    put("pluginErrorCode", pluginErr.code)
+                }
                 if (challenge == null) {
                     put("error", "${e.javaClass.simpleName}: $msg")
                 } else {
@@ -440,6 +490,77 @@ object SidecarServer {
             }
         }
 
+        "plugin.list" -> json.encodeToJsonElement(
+            ListSerializer(DesktopPluginInfo.serializer()),
+            runtime.pluginManager.list(),
+        )
+
+        "plugin.install" -> {
+            val apkPath = params.reqStr("apkPath")
+            json.encodeToJsonElement(
+                DesktopPluginInfo.serializer(),
+                runtime.pluginManager.install(File(apkPath)),
+            )
+        }
+
+        "plugin.install_url" -> {
+            val pkg = params.reqStr("packageName")
+            val url = params.reqStr("url")
+            json.encodeToJsonElement(
+                DesktopPluginInfo.serializer(),
+                runtime.pluginManager.installFromUrl(pkg, url),
+            )
+        }
+
+        "plugin.uninstall" -> {
+            val pkg = params.reqStr("packageName")
+            buildJsonObject { put("removed", runtime.pluginManager.uninstall(pkg)) }
+        }
+
+        "plugin.set_trust" -> {
+            val pkg = params.reqStr("packageName")
+            val trusted = params["trusted"]?.jsonPrimitive?.booleanOrNull ?: error("Missing parameter 'trusted'")
+            json.encodeToJsonElement(
+                DesktopPluginInfo.serializer(),
+                runtime.pluginManager.setTrust(pkg, trusted),
+            )
+        }
+
+        "plugin.set_enabled" -> {
+            val pkg = params.reqStr("packageName")
+            val enabled = params["enabled"]?.jsonPrimitive?.booleanOrNull ?: error("Missing parameter 'enabled'")
+            json.encodeToJsonElement(
+                DesktopPluginInfo.serializer(),
+                runtime.pluginManager.setEnabled(pkg, enabled),
+            )
+        }
+
+        "plugin.settings_schema" -> {
+            val pkg = params.reqStr("packageName")
+            runtime.pluginManager.settingsSchema(pkg)
+        }
+
+        "plugin.set_setting" -> {
+            val pkg = params.reqStr("packageName")
+            val key = params.reqStr("key")
+            val valueElem = params["value"] ?: error("Missing parameter 'value'")
+            val settingVal = PluginJson.decodeFromJsonElement(SettingValue.serializer(), valueElem)
+            runtime.pluginManager.setSetting(pkg, key, settingVal)
+        }
+
+        "plugin.clear_cache" -> {
+            val pkg = params.optStr("packageName")
+            runtime.pluginManager.clearCache(pkg)
+        }
+
+        "plugin.check_update" -> {
+            val pkg = params.reqStr("packageName")
+            json.encodeToJsonElement(
+                DesktopPluginReleaseCheck.serializer(),
+                runtime.pluginManager.checkUpdate(pkg),
+            )
+        }
+
         "plugin.describe" -> {
             val apkPath = params.reqStr("apkPath")
             val plugin = runtime.pluginLoader.load(File(apkPath))
@@ -457,19 +578,39 @@ object SidecarServer {
         }
 
         "plugin.call" -> {
-            val apkPath = params.reqStr("apkPath")
+            val pkg = params.optStr("packageName")
             val callMethod = params.reqStr("method")
             val argsJson = params.optStr("argsJson") ?: "{}"
-            val imgFile = params.optStr("imagePath")?.let(::File)
-            val plugin = runtime.pluginLoader.load(File(apkPath))
-            try {
-                val res = plugin.call(callMethod, argsJson, imgFile)
+            val imgPath = params.optStr("imagePath")
+            if (pkg != null) {
+                val res = runtime.pluginManager.call(pkg, callMethod, argsJson, imgPath, params.optStr("callId"))
                 buildJsonObject {
                     put("resultJson", res.resultJson)
+                    res.payloadPath?.let { put("payloadPath", it) }
                 }
-            } finally {
-                plugin.close()
+            } else {
+                val apkPath = params.reqStr("apkPath")
+                val plugin = runtime.pluginLoader.load(File(apkPath))
+                try {
+                    val res = plugin.call(callMethod, argsJson, imgPath?.let(::File))
+                    val payloadPath = res.payloadBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                        runtime.pluginManager.writePayload(plugin.metadata.packageName, bytes)
+                    }
+                    buildJsonObject {
+                        put("resultJson", res.resultJson)
+                        payloadPath?.let { put("payloadPath", it) }
+                    }
+                } finally {
+                    plugin.close()
+                }
             }
+        }
+
+        "plugin.cancel" -> {
+            val pkg = params.reqStr("packageName")
+            val callId = params.reqStr("callId")
+            runtime.pluginManager.cancel(pkg, callId)
+            buildJsonObject { put("cancelled", true) }
         }
 
         "local.get_dir" -> localDirJson(runtime.localSource)

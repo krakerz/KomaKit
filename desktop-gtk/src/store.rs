@@ -4,6 +4,7 @@ use crate::model::{
     AppStateData, Category, ExtensionRepo, MangaItem, ReadingProgress, RepoExtensionEntry,
 };
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -267,15 +268,81 @@ pub fn rename_category(data: &mut AppStateData, id: u64, new_name: &str) -> bool
     false
 }
 
+/// Category ID representing uncategorized library items for plugin auto-enable rules.
+pub const UNCATEGORIZED_CATEGORY_ID: &str = "0";
+
 pub fn delete_category(data: &mut AppStateData, id: u64) {
     data.categories.retain(|c| c.id != id);
     for manga in &mut data.library {
         manga.category_ids.retain(|cid| *cid != id);
     }
+    let id_str = id.to_string();
+    for allowed in data.plugin_auto_enable_categories.values_mut() {
+        allowed.remove(&id_str);
+    }
+    data.plugin_auto_enable_categories
+        .retain(|_, allowed| !allowed.is_empty());
     if data.prefs.default_category_id == Some(id) {
         data.prefs.default_category_id = None;
     }
     normalize_category_order(data);
+}
+
+fn is_valid_auto_enable_category_id(data: &AppStateData, id: &str) -> bool {
+    id == UNCATEGORIZED_CATEGORY_ID || data.categories.iter().any(|c| c.id.to_string() == id)
+}
+
+/// Returns stored auto-enable category IDs for `plugin_key`, pruned to valid IDs.
+#[must_use]
+pub fn plugin_auto_enable_category_ids(data: &AppStateData, plugin_key: &str) -> BTreeSet<String> {
+    data.plugin_auto_enable_categories
+        .get(plugin_key)
+        .map(|set| {
+            set.iter()
+                .filter(|id| is_valid_auto_enable_category_id(data, id))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Sets auto-enable category IDs for `plugin_key`, removing stale IDs and empty entries.
+pub fn set_plugin_auto_enable_categories(
+    data: &mut AppStateData,
+    plugin_key: &str,
+    ids: BTreeSet<String>,
+) {
+    let filtered: BTreeSet<String> = ids
+        .into_iter()
+        .filter(|id| is_valid_auto_enable_category_id(data, id))
+        .collect();
+    if filtered.is_empty() {
+        data.plugin_auto_enable_categories.remove(plugin_key);
+    } else {
+        data.plugin_auto_enable_categories
+            .insert(plugin_key.to_owned(), filtered);
+    }
+}
+
+/// Returns whether a plugin should auto-enable in the reader for a title's categories.
+/// An empty stored selection means auto-enable in all categories.
+#[must_use]
+pub fn should_plugin_auto_enable(
+    data: &AppStateData,
+    plugin_key: &str,
+    manga_category_ids: &[u64],
+) -> bool {
+    let allowed = plugin_auto_enable_category_ids(data, plugin_key);
+    if allowed.is_empty() {
+        return true;
+    }
+    if manga_category_ids.is_empty() {
+        allowed.contains(UNCATEGORIZED_CATEGORY_ID)
+    } else {
+        manga_category_ids
+            .iter()
+            .any(|id| allowed.contains(&id.to_string()))
+    }
 }
 
 pub fn move_category(data: &mut AppStateData, id: u64, delta: isize) {
@@ -486,5 +553,50 @@ mod tests {
         };
         assert_eq!(home.read(&kept_as), b"not json");
         assert_eq!(home.corrupt_copies(BAK), vec![b"also not json".to_vec()]);
+    }
+
+    #[test]
+    fn plugin_auto_enable_category_rules_and_pruning() {
+        let mut data = AppStateData::default();
+        let a = add_category(&mut data, "Manga").expect("adds Manga");
+        let b = add_category(&mut data, "Raw").expect("adds Raw");
+        let key = "rie_zel.komakit.plugin.ocr";
+
+        // Empty selection means enabled everywhere.
+        assert!(should_plugin_auto_enable(&data, key, &[]));
+        assert!(should_plugin_auto_enable(&data, key, &[a.id]));
+
+        // Stale IDs are filtered out on set.
+        set_plugin_auto_enable_categories(
+            &mut data,
+            key,
+            BTreeSet::from([
+                UNCATEGORIZED_CATEGORY_ID.to_owned(),
+                b.id.to_string(),
+                "999".to_owned(),
+            ]),
+        );
+        assert_eq!(
+            plugin_auto_enable_category_ids(&data, key),
+            BTreeSet::from([UNCATEGORIZED_CATEGORY_ID.to_owned(), b.id.to_string()])
+        );
+        assert!(should_plugin_auto_enable(&data, key, &[]));
+        assert!(should_plugin_auto_enable(&data, key, &[b.id]));
+        assert!(!should_plugin_auto_enable(&data, key, &[a.id]));
+
+        // Raw stale entry in map is pruned on read.
+        data.plugin_auto_enable_categories
+            .insert("other".into(), BTreeSet::from(["777".to_owned()]));
+        assert!(plugin_auto_enable_category_ids(&data, "other").is_empty());
+
+        // delete_category prunes the removed ID from plugin sets and drops empty map entries.
+        delete_category(&mut data, b.id);
+        assert_eq!(
+            plugin_auto_enable_category_ids(&data, key),
+            BTreeSet::from([UNCATEGORIZED_CATEGORY_ID.to_owned()])
+        );
+        set_plugin_auto_enable_categories(&mut data, key, BTreeSet::from([a.id.to_string()]));
+        delete_category(&mut data, a.id);
+        assert!(!data.plugin_auto_enable_categories.contains_key(key));
     }
 }

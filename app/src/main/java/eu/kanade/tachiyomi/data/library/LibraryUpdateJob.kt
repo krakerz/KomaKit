@@ -13,6 +13,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkQuery
@@ -48,6 +49,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
@@ -67,6 +69,7 @@ import tachiyomi.domain.library.model.GroupLibraryMode
 import tachiyomi.domain.library.model.LibraryGroup
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.library.service.LibraryPreferences
+import tachiyomi.domain.library.service.LibraryPreferences.Companion.AUTO_UPDATE_CUSTOM
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_CHARGING
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_NETWORK_NOT_METERED
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_ONLY_ON_WIFI
@@ -791,6 +794,7 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
     companion object {
         private const val TAG = "LibraryUpdate"
         private const val WORK_NAME_AUTO = "LibraryUpdate-auto"
+        private const val WORK_NAME_SCHEDULED = "LibraryUpdate-scheduled"
         private const val WORK_NAME_MANUAL = "LibraryUpdate-manual"
 
         private const val ERROR_LOG_HELP_URL = "https://mihon.app/docs/guides/troubleshooting"
@@ -820,36 +824,30 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
         private const val KEY_MANGA_IDS = "manga_ids"
         // KMK <--
 
+        /**
+         * Schedules the automatic update for the current mode: off, interval or custom schedule.
+         *
+         * @param prefInterval the interval the user just picked, if it isn't stored yet.
+         */
         fun setupTask(
             context: Context,
             prefInterval: Int? = null,
         ) {
             val preferences = Injekt.get<LibraryPreferences>()
             val interval = prefInterval ?: preferences.autoUpdateInterval.get()
-            if (interval > 0) {
-                val restrictions = preferences.autoUpdateDeviceRestrictions.get()
-                val networkType = if (DEVICE_NETWORK_NOT_METERED in restrictions) {
-                    NetworkType.UNMETERED
-                } else {
-                    NetworkType.CONNECTED
-                }
-                val networkRequest = NetworkRequest.Builder().apply {
-                    removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    if (DEVICE_ONLY_ON_WIFI in restrictions) {
-                        addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    }
-                    if (DEVICE_NETWORK_NOT_METERED in restrictions) {
-                        addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    }
-                }
-                    .build()
-                val constraints = Constraints.Builder()
-                    // 'networkRequest' only applies to Android 9+, otherwise 'networkType' is used
-                    .setRequiredNetworkRequest(networkRequest, networkType)
-                    .setRequiresCharging(DEVICE_CHARGING in restrictions)
-                    .setRequiresBatteryNotLow(true)
-                    .build()
+            val workManager = context.workManager
 
+            if (interval == AUTO_UPDATE_CUSTOM) {
+                workManager.cancelUniqueWork(WORK_NAME_AUTO)
+                // Leaves WORK_NAME_SCHEDULED alone: this runs on every app start, maybe during an update
+                LibraryUpdateScheduler.sync(context, interval, dropOverdue = prefInterval != null)
+                return
+            }
+
+            LibraryUpdateScheduler.sync(context, interval)
+            workManager.cancelUniqueWork(WORK_NAME_SCHEDULED)
+
+            if (interval > 0) {
                 val request = PeriodicWorkRequestBuilder<LibraryUpdateJob>(
                     interval.toLong(),
                     TimeUnit.HOURS,
@@ -858,18 +856,77 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
                 )
                     .addTag(TAG)
                     .addTag(WORK_NAME_AUTO)
-                    .setConstraints(constraints)
+                    .setConstraints(autoUpdateConstraints(preferences))
                     .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.MINUTES)
                     .build()
 
-                context.workManager.enqueueUniquePeriodicWork(
+                workManager.enqueueUniquePeriodicWork(
                     WORK_NAME_AUTO,
                     ExistingPeriodicWorkPolicy.UPDATE,
                     request,
                 )
             } else {
-                context.workManager.cancelUniqueWork(WORK_NAME_AUTO)
+                workManager.cancelUniqueWork(WORK_NAME_AUTO)
             }
+        }
+
+        /**
+         * Enqueues one run of the custom schedule. A run still waiting for its constraints is kept,
+         * so missed times merge into a single update.
+         */
+        internal fun enqueueScheduled(
+            context: Context,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+        ): Operation {
+            val request = OneTimeWorkRequestBuilder<LibraryUpdateJob>()
+                .addTag(TAG)
+                .addTag(WORK_NAME_AUTO)
+                .setConstraints(autoUpdateConstraints(Injekt.get()))
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.MINUTES)
+                .build()
+
+            return context.workManager.enqueueUniqueWork(WORK_NAME_SCHEDULED, policy, request)
+        }
+
+        /**
+         * Applies changed device restrictions to the automatic update. Call after the preference is stored.
+         */
+        suspend fun applyDeviceRestrictions(context: Context) = withIOContext {
+            if (Injekt.get<LibraryPreferences>().autoUpdateInterval.get() != AUTO_UPDATE_CUSTOM) {
+                setupTask(context)
+                return@withIOContext
+            }
+
+            val isWaiting = context.workManager.getWorkInfosForUniqueWork(WORK_NAME_SCHEDULED).await()
+                .any { it.state == WorkInfo.State.ENQUEUED }
+            if (isWaiting) {
+                enqueueScheduled(context, ExistingWorkPolicy.REPLACE)
+            }
+        }
+
+        private fun autoUpdateConstraints(preferences: LibraryPreferences): Constraints {
+            val restrictions = preferences.autoUpdateDeviceRestrictions.get()
+            val networkType = if (DEVICE_NETWORK_NOT_METERED in restrictions) {
+                NetworkType.UNMETERED
+            } else {
+                NetworkType.CONNECTED
+            }
+            val networkRequest = NetworkRequest.Builder().apply {
+                removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                if (DEVICE_ONLY_ON_WIFI in restrictions) {
+                    addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                }
+                if (DEVICE_NETWORK_NOT_METERED in restrictions) {
+                    addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            }
+                .build()
+            return Constraints.Builder()
+                // 'networkRequest' only applies to Android 9+, otherwise 'networkType' is used
+                .setRequiredNetworkRequest(networkRequest, networkType)
+                .setRequiresCharging(DEVICE_CHARGING in restrictions)
+                .setRequiresBatteryNotLow(true)
+                .build()
         }
 
         fun startNow(
@@ -957,7 +1014,13 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
 
                     // Re-enqueue cancelled scheduled work
                     if (it.tags.contains(WORK_NAME_AUTO)) {
-                        setupTask(context)
+                        val interval = Injekt.get<LibraryPreferences>().autoUpdateInterval.get()
+                        if (interval == AUTO_UPDATE_CUSTOM) {
+                            // A time that passed during the stopped run must not start it again
+                            LibraryUpdateScheduler.sync(context, dropOverdue = true)
+                        } else {
+                            setupTask(context)
+                        }
                     }
                 }
         }

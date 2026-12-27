@@ -531,7 +531,10 @@ class MainActivity : BaseActivity() {
         LaunchedEffect(Unit) {
             launchIO {
                 try {
-                    if (!LibraryUpdateJob.isPeriodicUpdateScheduled(context)) {
+                    if (
+                        libraryPreferences.autoUpdateInterval.get() == LibraryPreferences.AUTO_UPDATE_CUSTOM ||
+                        !LibraryUpdateJob.isPeriodicUpdateScheduled(context)
+                    ) {
                         LibraryUpdateJob.setupTask(context)
                     }
                 } catch (e: Exception) {

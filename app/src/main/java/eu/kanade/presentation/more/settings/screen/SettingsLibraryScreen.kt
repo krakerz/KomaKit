@@ -16,11 +16,13 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.category.visualName
+import eu.kanade.presentation.library.schedule.scheduleSummaryText
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.widget.TriStateListDialog
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.category.genre.SortTagScreen
+import eu.kanade.tachiyomi.ui.library.schedule.LibraryUpdateScheduleScreen
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableMap
@@ -30,6 +32,7 @@ import tachiyomi.domain.category.interactor.ResetCategoryFlags
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.library.model.GroupLibraryMode
 import tachiyomi.domain.library.service.LibraryPreferences
+import tachiyomi.domain.library.service.LibraryPreferences.Companion.AUTO_UPDATE_CUSTOM
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_CHARGING
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_NETWORK_NOT_METERED
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_ONLY_ON_WIFI
@@ -39,6 +42,7 @@ import tachiyomi.domain.library.service.LibraryPreferences.Companion.MANGA_NON_R
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MANGA_OUTSIDE_RELEASE_PERIOD
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_CHAPTER_READ_EXISTING
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_CHAPTER_READ_NEW
+import tachiyomi.domain.library.service.LibraryUpdateSchedule
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.sy.SYMR
@@ -64,7 +68,7 @@ object SettingsLibraryScreen : SearchableSettings {
 
         return listOf(
             getCategoriesGroup(LocalNavigator.currentOrThrow, allCategories, libraryPreferences),
-            getGlobalUpdateGroup(allCategories, libraryPreferences),
+            getGlobalUpdateGroup(LocalNavigator.currentOrThrow, allCategories, libraryPreferences),
             getBehaviorGroup(libraryPreferences),
             // SY -->
             getSortingCategory(LocalNavigator.currentOrThrow, libraryPreferences),
@@ -122,16 +126,20 @@ object SettingsLibraryScreen : SearchableSettings {
 
     @Composable
     private fun getGlobalUpdateGroup(
+        navigator: Navigator,
         allCategories: List<Category>,
         libraryPreferences: LibraryPreferences,
     ): Preference.PreferenceGroup {
         val context = LocalContext.current
+        val scope = rememberCoroutineScope()
 
         val autoUpdateIntervalPref = libraryPreferences.autoUpdateInterval
         val autoUpdateCategoriesPref = libraryPreferences.updateCategories
         val autoUpdateCategoriesExcludePref = libraryPreferences.updateCategoriesExclude
 
         val autoUpdateInterval by autoUpdateIntervalPref.collectAsState()
+        val autoUpdateTimes by libraryPreferences.autoUpdateTimes.collectAsState()
+        val autoUpdateDays by libraryPreferences.autoUpdateDays.collectAsState()
 
         val included by autoUpdateCategoriesPref.collectAsState()
         val excluded by autoUpdateCategoriesExcludePref.collectAsState()
@@ -165,12 +173,33 @@ object SettingsLibraryScreen : SearchableSettings {
                         48 to stringResource(MR.strings.update_48hour),
                         72 to stringResource(MR.strings.update_72hour),
                         168 to stringResource(MR.strings.update_weekly),
+                        AUTO_UPDATE_CUSTOM to stringResource(KMR.strings.update_custom),
                     ),
                     title = stringResource(MR.strings.pref_library_update_interval),
+                    onReselected = {
+                        if (it == AUTO_UPDATE_CUSTOM) navigator.push(LibraryUpdateScheduleScreen())
+                    },
                     onValueChanged = {
                         LibraryUpdateJob.setupTask(context, it)
+                        if (it == AUTO_UPDATE_CUSTOM) {
+                            // Post to event looper, the page reads the stored preference.
+                            ContextCompat.getMainExecutor(context).execute {
+                                if (autoUpdateIntervalPref.get() == AUTO_UPDATE_CUSTOM) {
+                                    navigator.push(LibraryUpdateScheduleScreen())
+                                }
+                            }
+                        }
                         true
                     },
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(KMR.strings.update_schedule),
+                    subtitle = scheduleSummaryText(
+                        times = LibraryUpdateSchedule.parseTimes(autoUpdateTimes).sorted(),
+                        days = LibraryUpdateSchedule.parseDays(autoUpdateDays),
+                    ),
+                    enabled = autoUpdateInterval == AUTO_UPDATE_CUSTOM,
+                    onClick = { navigator.push(LibraryUpdateScheduleScreen()) },
                 ),
                 Preference.PreferenceItem.MultiSelectListPreference(
                     preference = libraryPreferences.autoUpdateDeviceRestrictions,
@@ -181,10 +210,12 @@ object SettingsLibraryScreen : SearchableSettings {
                     ),
                     title = stringResource(MR.strings.pref_library_update_restriction),
                     subtitle = stringResource(MR.strings.restrictions),
-                    enabled = autoUpdateInterval > 0,
+                    enabled = autoUpdateInterval != 0,
                     onValueChanged = {
                         // Post to event looper to allow the preference to be updated.
-                        ContextCompat.getMainExecutor(context).execute { LibraryUpdateJob.setupTask(context) }
+                        ContextCompat.getMainExecutor(context).execute {
+                            scope.launch { LibraryUpdateJob.applyDeviceRestrictions(context) }
+                        }
                         true
                     },
                 ),

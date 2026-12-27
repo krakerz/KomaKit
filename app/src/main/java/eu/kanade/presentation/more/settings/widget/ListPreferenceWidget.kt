@@ -35,6 +35,7 @@ fun <T> ListPreferenceWidget(
     icon: ImageVector?,
     entries: Map<out T, String>,
     onValueChange: (T) -> Unit,
+    onReselect: ((T) -> Unit)? = null,
 ) {
     var isDialogShown by remember { mutableStateOf(false) }
 
@@ -63,6 +64,12 @@ fun <T> ListPreferenceWidget(
                                         onValueChange(current.key!!)
                                         isDialogShown = false
                                     },
+                                    onReselected = {
+                                        if (onReselect != null) {
+                                            onReselect(current.key)
+                                            isDialogShown = false
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -85,6 +92,7 @@ private fun DialogRow(
     label: String,
     isSelected: Boolean,
     onSelected: () -> Unit,
+    onReselected: () -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -92,7 +100,7 @@ private fun DialogRow(
             .clip(MaterialTheme.shapes.small)
             .selectable(
                 selected = isSelected,
-                onClick = { if (!isSelected) onSelected() },
+                onClick = { if (isSelected) onReselected() else onSelected() },
             )
             .fillMaxWidth()
             .minimumInteractiveComponentSize(),

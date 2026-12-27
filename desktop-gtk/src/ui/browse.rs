@@ -1,8 +1,9 @@
 //! Browse, Installed Extensions, and Extension Repos views.
 
 use crate::app::{AppCtx, RefreshSlot, SourceLine, build_manga_card, plural, spawn_bg};
+use crate::cache::BrowseKey;
 use crate::model::{
-    ExtensionInfo, LOCAL_PACKAGE, RepoExtensionEntry, SavedPlugin, SourceFilter, SourceInfo,
+    ExtensionInfo, LOCAL_PACKAGE, MangasPage, RepoExtensionEntry, SourceFilter, SourceInfo,
 };
 use crate::repos::fetch_repo;
 use crate::sidecar::challenge_of;
@@ -208,9 +209,59 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         })
     };
 
-    type WeakPageLoader = Weak<dyn Fn(i32)>;
+    type WeakPageLoader = Weak<dyn Fn(i32, bool)>;
     let load_page_self: Rc<RefCell<Option<WeakPageLoader>>> = Rc::new(RefCell::new(None));
-    let load_page: Rc<dyn Fn(i32)> = {
+    let render_page = {
+        let ctx_r = ctx.clone();
+        let grid_r = grid.clone();
+        let stack_r = stack.clone();
+        let empty_r = empty.clone();
+        let has_next_r = Rc::clone(&has_next_rc);
+        let next_btn_r = next_btn.clone();
+        let shown_r = Rc::clone(&shown_rc);
+        Rc::new(
+            move |mp: &MangasPage,
+                  query_key: String,
+                  page_num: i32,
+                  listing_local: bool,
+                  cached: bool| {
+                shown_r.replace((query_key, page_num));
+                has_next_r.set(mp.has_next_page);
+                next_btn_r.set_sensitive(mp.has_next_page);
+                while let Some(c) = grid_r.first_child() {
+                    grid_r.remove(&c);
+                }
+                if mp.mangas.is_empty() {
+                    empty_r.set_icon_name(Some("kk-search-symbolic"));
+                    empty_r.set_child(gtk4::Widget::NONE);
+                    if listing_local && page_num == 1 {
+                        empty_r.set_title("No local titles yet");
+                        empty_r.set_description(Some(
+                            "Put your files in the local source folder as \
+                             Title / Chapter folder or .cbz / images. \
+                             Settings shows and changes the folder.",
+                        ));
+                    } else {
+                        empty_r.set_title("No results found");
+                        empty_r
+                            .set_description(Some("Try a different search term, mode, or source."));
+                    }
+                    stack_r.set_visible_child_name("empty");
+                } else {
+                    stack_r.set_visible_child_name("grid");
+                    for m in &mp.mangas {
+                        grid_r.append(&build_manga_card(&ctx_r, m, SourceLine::Hidden));
+                    }
+                }
+                let suffix = if cached { " (cached)" } else { "" };
+                ctx_r.set_status(&format!(
+                    "Loaded {}{suffix}",
+                    plural(mp.mangas.len(), "item")
+                ));
+            },
+        )
+    };
+    let load_page_inner: Rc<dyn Fn(i32, bool)> = {
         let ctx_c = ctx.clone();
         let sources_rc = Rc::clone(&sources_rc);
         let filters_rc = Rc::clone(&filters_rc);
@@ -218,7 +269,6 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         let source_dd = source_dd.clone();
         let mode_dd = mode_dd.clone();
         let search = search.clone();
-        let grid = grid.clone();
         let stack = stack.clone();
         let empty = empty.clone();
         let spinner = spinner.clone();
@@ -228,8 +278,9 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         let prev_btn = prev_btn.clone();
         let next_btn = next_btn.clone();
         let load_page_self = Rc::clone(&load_page_self);
+        let render_page = Rc::clone(&render_page);
 
-        Rc::new(move |target_page: i32| {
+        Rc::new(move |target_page: i32, force_refresh: bool| {
             let list = sources_rc.borrow();
             let sel = source_dd.selected() as usize;
             let Some((pkg, src)) = list.get(sel).cloned() else {
@@ -253,6 +304,38 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             } else {
                 None
             };
+            let filters_json = filter_snapshot
+                .as_ref()
+                .and_then(|f| serde_json::to_string(f).ok())
+                .unwrap_or_default();
+            let page_num = target_page.max(1);
+            let query_key = format!("{pkg}\n{}\n{is_latest}\n{use_filters}\n{q}", src.id);
+            let listing_local = pkg == LOCAL_PACKAGE && q.is_empty() && filter_snapshot.is_none();
+            let browse_key = BrowseKey {
+                package_name: pkg.clone(),
+                source_id: src.id.clone(),
+                is_latest,
+                query: q.clone(),
+                filters_json,
+                page: page_num,
+            };
+
+            let request = request_rc.get() + 1;
+            request_rc.set(request);
+            page_rc.set(page_num);
+            page_lbl.set_text(&format!("Page {page_num}"));
+            prev_btn.set_sensitive(page_num > 1);
+
+            if !force_refresh
+                && !listing_local
+                && let Some(cached) = ctx_c.cache.get_browse(&browse_key)
+            {
+                spinner.stop();
+                spinner.set_visible(false);
+                render_page(&cached, query_key, page_num, listing_local, true);
+                return;
+            }
+
             let sidecar = ctx_c.sidecar_client();
             let pkg_c = pkg.clone();
             let src_id = src.id.clone();
@@ -260,29 +343,20 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
 
             spinner.set_visible(true);
             spinner.start();
-            let request = request_rc.get() + 1;
-            request_rc.set(request);
-            page_rc.set(target_page.max(1));
-            page_lbl.set_text(&format!("Page {}", page_rc.get()));
-            prev_btn.set_sensitive(page_rc.get() > 1);
             next_btn.set_sensitive(false);
             ctx_c.set_status(&format!("Loading {}…", src.name));
 
             let ctx_done = ctx_c.clone();
-            let grid_c = grid.clone();
             let stack_c = stack.clone();
             let empty_c = empty.clone();
             let spinner_c = spinner.clone();
             let has_next_c = Rc::clone(&has_next_rc);
             let next_btn_c = next_btn.clone();
-            let page_num = page_rc.get();
             let request_c = Rc::clone(&request_rc);
             let page_c = Rc::clone(&page_rc);
             let shown_c = Rc::clone(&shown_rc);
-            let query_key = format!("{pkg}\n{}\n{is_latest}\n{use_filters}\n{q}", src.id);
             let page_lbl_c = page_lbl.clone();
             let prev_btn_c = prev_btn.clone();
-            let listing_local = pkg == LOCAL_PACKAGE && q.is_empty() && filter_snapshot.is_none();
             let lp_self_c = Rc::clone(&load_page_self);
             let sources_check = Rc::clone(&sources_rc);
             let source_dd_check = source_dd.clone();
@@ -290,6 +364,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             let search_check = search.clone();
             let active_filters_check = Rc::clone(&active_filters_rc);
             let filters_check = Rc::clone(&filters_rc);
+            let render_done = Rc::clone(&render_page);
             spawn_bg(
                 move || {
                     if !q.is_empty() || filter_snapshot.is_some() {
@@ -315,41 +390,10 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                     spinner_c.set_visible(false);
                     match res {
                         Ok(mp) => {
-                            shown_c.replace((query_key, page_num));
-                            has_next_c.set(mp.has_next_page);
-                            next_btn_c.set_sensitive(mp.has_next_page);
-                            while let Some(c) = grid_c.first_child() {
-                                grid_c.remove(&c);
+                            if !listing_local {
+                                ctx_done.cache.put_browse(browse_key, mp.clone());
                             }
-                            if mp.mangas.is_empty() {
-                                empty_c.set_icon_name(Some("kk-search-symbolic"));
-                                empty_c.set_child(gtk4::Widget::NONE);
-                                if listing_local && page_num == 1 {
-                                    empty_c.set_title("No local titles yet");
-                                    empty_c.set_description(Some(
-                                        "Put your files in the local source folder as \
-                                         Title / Chapter folder or .cbz / images. \
-                                         Settings shows and changes the folder.",
-                                    ));
-                                } else {
-                                    empty_c.set_title("No results found");
-                                    empty_c.set_description(Some(
-                                        "Try a different search term, mode, or source.",
-                                    ));
-                                }
-                                stack_c.set_visible_child_name("empty");
-                            } else {
-                                stack_c.set_visible_child_name("grid");
-                                for m in &mp.mangas {
-                                    grid_c.append(&build_manga_card(
-                                        &ctx_done,
-                                        m,
-                                        SourceLine::Hidden,
-                                    ));
-                                }
-                            }
-                            ctx_done
-                                .set_status(&format!("Loaded {}", plural(mp.mangas.len(), "item")));
+                            render_done(&mp, query_key, page_num, listing_local, false);
                         }
                         Err(err) => {
                             let same_listing = {
@@ -401,7 +445,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                                                     .as_ref()
                                                     .and_then(Weak::upgrade)
                                             {
-                                                lp(page_num);
+                                                lp(page_num, true);
                                             }
                                         },
                                     );
@@ -437,7 +481,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                                             && let Some(lp) =
                                                 lp_weak.borrow().as_ref().and_then(Weak::upgrade)
                                         {
-                                            lp(page_num);
+                                            lp(page_num, true);
                                         }
                                     });
                                 });
@@ -466,7 +510,11 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             );
         })
     };
-    *load_page_self.borrow_mut() = Some(Rc::downgrade(&load_page));
+    *load_page_self.borrow_mut() = Some(Rc::downgrade(&load_page_inner));
+    let load_page: Rc<dyn Fn(i32)> = {
+        let inner = Rc::clone(&load_page_inner);
+        Rc::new(move |page| inner(page, false))
+    };
 
     // Jump straight to the dedicated Global Search view (carrying any typed query).
     {
@@ -574,8 +622,20 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
         search.connect_activate(move |_| lp(1));
     }
     {
-        let lp = Rc::clone(&load_page);
-        refresh_btn.connect_clicked(move |_| lp(1));
+        let lp = Rc::clone(&load_page_inner);
+        let ctx_r = ctx.clone();
+        let sources_r = Rc::clone(&sources_rc);
+        let source_dd_r = source_dd.clone();
+        refresh_btn.connect_clicked(move |_| {
+            if let Some((pkg, src)) = sources_r
+                .borrow()
+                .get(source_dd_r.selected() as usize)
+                .cloned()
+            {
+                ctx_r.cache.invalidate_browse_source(&pkg, &src.id);
+            }
+            lp(1, true);
+        });
     }
     {
         let lp = Rc::clone(&load_page);
@@ -1876,132 +1936,5 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
 
 /// Plugins manager view: install/inspect KomaKit plugin APKs (e.g. Fukidashi).
 pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
-    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    root.set_margin_start(16);
-    root.set_margin_end(16);
-    root.set_margin_top(12);
-    root.set_margin_bottom(16);
-
-    let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let pick_btn = gtk4::Button::builder()
-        .label("Load Plugin APK…")
-        .css_classes(["suggested-action"])
-        .build();
-    bar.append(&pick_btn);
-    root.append(&bar);
-
-    let list = gtk4::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk4::SelectionMode::None);
-    root.append(&list);
-
-    let render_ref: RefreshSlot = Rc::new(RefCell::new(None));
-    let render: Rc<dyn Fn()> = {
-        let ctx_c = ctx.clone();
-        let list = list.clone();
-        let self_ref = Rc::clone(&render_ref);
-        Rc::new(move || {
-            while let Some(c) = list.first_child() {
-                list.remove(&c);
-            }
-            let plugins = ctx_c.data.borrow().plugins.clone();
-            if plugins.is_empty() {
-                list.append(
-                    &adw::ActionRow::builder()
-                        .title("No plugins loaded")
-                        .subtitle("Select a KomaKit plugin APK (e.g. Fukidashi) to inspect its descriptor.")
-                        .build(),
-                );
-                return;
-            }
-            for p in plugins {
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&p.package_name))
-                    .subtitle(glib::markup_escape_text(&format!(
-                        "api={} • {}",
-                        p.api_version, p.describe_json
-                    )))
-                    .build();
-                let del_btn = gtk4::Button::builder()
-                    .icon_name("kk-delete-symbolic")
-                    .css_classes(["flat"])
-                    .valign(gtk4::Align::Center)
-                    .tooltip_text("Remove plugin")
-                    .build();
-                let pkg_rm = p.package_name.clone();
-                let ctx_d = ctx_c.clone();
-                let self_d = Rc::clone(&self_ref);
-                del_btn.connect_clicked(move |_| {
-                    ctx_d
-                        .data
-                        .borrow_mut()
-                        .plugins
-                        .retain(|x| x.package_name != pkg_rm);
-                    ctx_d.persist();
-                    ctx_d.toast("Plugin removed");
-                    if let Some(f) = self_d.borrow().as_ref() {
-                        f();
-                    }
-                });
-                row.add_suffix(&del_btn);
-                list.append(&row);
-            }
-        })
-    };
-    *render_ref.borrow_mut() = Some(Rc::clone(&render));
-
-    {
-        let ctx_c = ctx.clone();
-        let r = Rc::clone(&render);
-        pick_btn.connect_clicked(move |_| {
-            let dlg = gtk4::FileDialog::builder()
-                .title("Select Plugin APK")
-                .build();
-            let ctx_d = ctx_c.clone();
-            let r_d = Rc::clone(&r);
-            dlg.open(
-                Some(&ctx_c.window),
-                gtk4::gio::Cancellable::NONE,
-                move |res| {
-                    if let Ok(file) = res
-                        && let Some(path) = file.path()
-                    {
-                        let p = path.display().to_string();
-                        let sc = ctx_d.sidecar_client();
-                        let ctx_p = ctx_d.clone();
-                        let r_p = Rc::clone(&r_d);
-                        spawn_bg(
-                            move || sc.plugin_describe(&p).map(|d| (p, d)),
-                            move |res| match res {
-                                Ok((apk_path, desc)) => {
-                                    let saved = SavedPlugin {
-                                        package_name: desc.package_name.clone(),
-                                        apk_path,
-                                        api_version: desc.api_version,
-                                        describe_json: desc.describe_json,
-                                    };
-                                    {
-                                        let mut data = ctx_p.data.borrow_mut();
-                                        data.plugins
-                                            .retain(|x| x.package_name != saved.package_name);
-                                        data.plugins.push(saved);
-                                    }
-                                    ctx_p.persist();
-                                    ctx_p.toast(&format!(
-                                        "Plugin {} loaded (api={}, {}ms)",
-                                        desc.package_name, desc.api_version, desc.load_time_ms
-                                    ));
-                                    r_p();
-                                }
-                                Err(err) => ctx_p.toast(&format!("Plugin describe failed: {err}")),
-                            },
-                        );
-                    }
-                },
-            );
-        });
-    }
-
-    render();
-    root
+    crate::ui::plugins::build_plugins_view(ctx)
 }

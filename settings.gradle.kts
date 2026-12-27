@@ -47,6 +47,8 @@ include(":presentation-core")
 include(":presentation-widget")
 include(":source-api")
 include(":source-local")
+include(":plugin-contract")
+project(":plugin-contract").projectDir = file("plugin-api/contract")
 include(":plugin-api")
 // Git submodule krakerz/komakit-plugin-api; the Gradle module is its library/ folder
 project(":plugin-api").projectDir = file("plugin-api/library")

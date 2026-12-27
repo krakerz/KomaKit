@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
 import rie_zel.komakit.desktop.DesktopRuntime
 import rie_zel.komakit.desktop.SidecarServer
 import rie_zel.komakit.desktop.network.ChallengeKind
@@ -43,8 +42,7 @@ private val INVISIBLE = listOf("--ozone-platform=headless")
 
 class BrowserSessionsTest {
 
-    @TempDir
-    lateinit var tempDir: File
+    private lateinit var tempDir: File
 
     private lateinit var server: HttpServer
     private lateinit var host: BrowserHost
@@ -61,6 +59,7 @@ class BrowserSessionsTest {
 
     @BeforeEach
     fun setUp() {
+        tempDir = createBrowserTestTempDir("komakit-browser-sessions-")
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
             val path = exchange.requestURI.path
@@ -100,8 +99,9 @@ class BrowserSessionsTest {
     fun tearDown() {
         open.forEach { it.close() }
         if (::host.isInitialized) host.close()
-        server.stop(0)
+        if (::server.isInitialized) server.stop(0)
         clients.forEach { it.cache?.close() }
+        if (::tempDir.isInitialized) deleteBrowserTestTempDir(tempDir)
     }
 
     private fun url(path: String) = "http://127.0.0.1:${server.address.port}$path".toHttpUrl()

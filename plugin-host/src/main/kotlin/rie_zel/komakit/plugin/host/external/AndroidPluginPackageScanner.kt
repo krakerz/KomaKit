@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.util.lang.Hash
 import logcat.LogPriority
 import rie_zel.komakit.plugin.api.Capability
 import rie_zel.komakit.plugin.api.PluginContract
+import rie_zel.komakit.plugin.api.PluginPlatform
 import rie_zel.komakit.plugin.api.model.ContentType
 import tachiyomi.core.common.util.system.logcat
 
@@ -61,6 +62,7 @@ class AndroidPluginPackageScanner(private val context: Context) : PluginPackageS
             description = meta?.getString(PluginContract.META_DESCRIPTION).orEmpty(),
             exported = service.exported,
             versionName = packageInfo.versionName.orEmpty(),
+            platforms = parsePlatforms(meta?.getString(PluginContract.META_PLATFORMS)),
         )
     }
 
@@ -110,6 +112,11 @@ internal fun parseCapabilities(raw: String?): Set<Capability> =
 internal fun parseContentTypes(raw: String?): Set<ContentType> =
     raw.splitList().mapNotNull(ContentType::fromWire).toSet()
         .ifEmpty { setOf(ContentType.MANGA, ContentType.WEBTOON) }
+
+/** Missing or entirely unknown values fall back to android. */
+internal fun parsePlatforms(raw: String?): Set<PluginPlatform> =
+    raw.splitList().mapNotNull(PluginPlatform::fromWire).toSet()
+        .ifEmpty { setOf(PluginPlatform.ANDROID) }
 
 private fun String?.splitList(): List<String> =
     this?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()

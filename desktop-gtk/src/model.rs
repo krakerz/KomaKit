@@ -371,6 +371,8 @@ pub struct AppPrefs {
     pub default_category_id: Option<u64>,
     #[serde(default = "default_true")]
     pub show_nsfw_in_repos: bool,
+    #[serde(default = "default_true")]
+    pub show_plugin_overlay_borders: bool,
     #[serde(default)]
     pub sidecar_cmd: Option<String>,
     #[serde(default)]
@@ -379,6 +381,18 @@ pub struct AppPrefs {
 
 const fn default_true() -> bool {
     true
+}
+
+fn default_png_mime() -> String {
+    "image/png".to_owned()
+}
+
+const fn default_one_f32() -> f32 {
+    1.0
+}
+
+const fn default_neg_one_f64() -> f64 {
+    -1.0
 }
 
 impl Default for AppPrefs {
@@ -391,6 +405,7 @@ impl Default for AppPrefs {
             library_sort: LibrarySort::AddedDesc,
             default_category_id: None,
             show_nsfw_in_repos: true,
+            show_plugin_overlay_borders: true,
             sidecar_cmd: None,
             spike_apks_dir: None,
         }
@@ -541,8 +556,424 @@ pub struct AppStateData {
     pub plugins: Vec<SavedPlugin>,
     #[serde(default)]
     pub trusted_packages: BTreeSet<String>,
+    /// Per-plugin allowed category IDs ("0" = Uncategorized) for reader auto-enable; empty set = all categories.
+    #[serde(default)]
+    pub plugin_auto_enable_categories: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     pub prefs: AppPrefs,
+}
+
+/// Plugin metadata reported by the host/manager `plugin.*` RPCs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    pub package_name: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version_name: String,
+    #[serde(default)]
+    pub version_code: i64,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub service_name: String,
+    #[serde(default)]
+    pub api_version: Option<i32>,
+    #[serde(default)]
+    pub api_compatible: bool,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub content_types: Vec<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub prefetch_chapter_pages: bool,
+    #[serde(default)]
+    pub signer_sha256: String,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub updatable: bool,
+    #[serde(default)]
+    pub load_error: Option<String>,
+}
+
+impl PluginInfo {
+    #[must_use]
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.capabilities.iter().any(|c| c == cap)
+    }
+
+    #[must_use]
+    pub fn supports_desktop(&self) -> bool {
+        self.platforms.iter().any(|p| p == "desktop")
+    }
+
+    #[must_use]
+    pub fn supports_content_type(&self, ct: &str) -> bool {
+        self.content_types.iter().any(|c| c == ct)
+    }
+}
+
+/// Result of `plugin.check_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginReleaseCheck {
+    pub supported: bool,
+    #[serde(default)]
+    pub latest_version: String,
+    #[serde(default)]
+    pub changelog: String,
+    #[serde(default)]
+    pub release_url: String,
+    #[serde(default)]
+    pub has_update: bool,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+}
+
+/// Result of `plugin.clear_cache`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginClearCacheResult {
+    pub cleared: bool,
+    #[serde(default)]
+    pub not_supported: bool,
+}
+
+/// Result of managed `plugin.call`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginManagedCallResult {
+    pub result_json: String,
+    #[serde(default)]
+    pub payload_path: Option<String>,
+}
+
+/// Option entry for a [`SettingItem::Choice`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// Declarative plugin setting schema item (`rie_zel.komakit.plugin.api.model.Settings`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SettingItem {
+    Toggle {
+        key: String,
+        title: String,
+        #[serde(default)]
+        summary: Option<String>,
+        default: bool,
+    },
+    Text {
+        key: String,
+        title: String,
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        default: String,
+        #[serde(default)]
+        secret: bool,
+    },
+    Choice {
+        key: String,
+        title: String,
+        #[serde(default)]
+        summary: Option<String>,
+        options: Vec<SettingOption>,
+        default: String,
+    },
+    Slider {
+        key: String,
+        title: String,
+        #[serde(default)]
+        summary: Option<String>,
+        min: f32,
+        max: f32,
+        step: f32,
+        default: f32,
+    },
+    Header {
+        title: String,
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        key: String,
+    },
+}
+
+/// Schema returned by a plugin for its declarative settings UI.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PluginSettingsSchema {
+    #[serde(default)]
+    pub items: Vec<SettingItem>,
+}
+
+/// Stored value for a plugin setting.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SettingValue {
+    Bool { value: bool },
+    Str { value: String },
+    Num { value: f64 },
+}
+
+/// Combined schema and values payload returned by `plugin.settings_schema`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PluginSettingsPayload {
+    pub schema: PluginSettingsSchema,
+    #[serde(default)]
+    pub values: BTreeMap<String, SettingValue>,
+}
+
+/// Content type sent to reader plugins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginContentType {
+    Manga,
+    Webtoon,
+    Novel,
+}
+
+impl PluginContentType {
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::Manga => "manga",
+            Self::Webtoon => "webtoon",
+            Self::Novel => "novel",
+        }
+    }
+}
+
+/// Rectangle in normalized `0.0..=1.0` page coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NormalizedRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl NormalizedRect {
+    #[must_use]
+    pub fn clamped(&self) -> Self {
+        Self {
+            left: self.left.clamp(0.0, 1.0),
+            top: self.top.clamp(0.0, 1.0),
+            right: self.right.clamp(0.0, 1.0),
+            bottom: self.bottom.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// Slice reference into a plugin call's binary payload file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobRef {
+    pub offset: u64,
+    pub length: usize,
+    #[serde(default = "default_png_mime")]
+    pub mime_type: String,
+}
+
+/// Text styling metadata for a rendered [`OverlayBox`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTextStyle {
+    #[serde(default)]
+    pub vertical: bool,
+    #[serde(default = "default_one_f32")]
+    pub font_scale: f32,
+    #[serde(default)]
+    pub text_color: Option<i32>,
+    #[serde(default)]
+    pub background_color: Option<i32>,
+    #[serde(default = "default_true")]
+    pub draw_text: bool,
+}
+
+impl Default for BoxTextStyle {
+    fn default() -> Self {
+        Self {
+            vertical: false,
+            font_scale: 1.0,
+            text_color: None,
+            background_color: None,
+            draw_text: true,
+        }
+    }
+}
+
+/// Single detected/translated overlay box on a reader page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayBox {
+    pub id: String,
+    pub rect: NormalizedRect,
+    pub original_text: String,
+    #[serde(default)]
+    pub translated_text: Option<String>,
+    #[serde(default)]
+    pub mask: Option<BlobRef>,
+    #[serde(default)]
+    pub patch: Option<BlobRef>,
+    #[serde(default)]
+    pub patch_rect: Option<NormalizedRect>,
+    #[serde(default)]
+    pub style: BoxTextStyle,
+}
+
+/// Result returned by a reader overlay plugin for a single page.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayResult {
+    #[serde(default)]
+    pub boxes: Vec<OverlayBox>,
+}
+
+/// Page context passed to reader plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPageContext {
+    pub content_type: PluginContentType,
+    pub manga_id: i64,
+    pub chapter_id: i64,
+    pub source_id: i64,
+    pub page_index: i32,
+    #[serde(default)]
+    pub page_count: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub image_width: i32,
+    #[serde(default)]
+    pub image_height: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_language: Option<String>,
+    #[serde(default)]
+    pub force_refresh: bool,
+}
+
+/// Reading session context passed to reader plugins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSessionContext {
+    pub content_type: PluginContentType,
+    pub manga_id: i64,
+    pub chapter_id: i64,
+    pub source_id: i64,
+    pub manga_title: String,
+    pub chapter_name: String,
+    #[serde(default = "default_neg_one_f64")]
+    pub chapter_number: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub incognito: bool,
+}
+
+/// Behavior kind for a plugin-contributed reader toolbar action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ReaderActionKind {
+    #[default]
+    Toggle,
+    Button,
+}
+
+/// Action descriptor contributed by a plugin to the reader toolbar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderAction {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub kind: ReaderActionKind,
+    #[serde(default)]
+    pub initial_state: bool,
+}
+
+/// Rendering adjustments contributed by a reader plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderRenderConfig {
+    #[serde(default)]
+    pub invert_colors: bool,
+    #[serde(default)]
+    pub grayscale: bool,
+    #[serde(default = "default_one_f32")]
+    pub contrast: f32,
+    #[serde(default)]
+    pub brightness: f32,
+    #[serde(default)]
+    pub crop_borders: bool,
+    #[serde(default)]
+    pub custom_css: Option<String>,
+}
+
+impl Default for ReaderRenderConfig {
+    fn default() -> Self {
+        Self {
+            invert_colors: false,
+            grayscale: false,
+            contrast: 1.0,
+            brightness: 0.0,
+            crop_borders: false,
+            custom_css: None,
+        }
+    }
+}
+
+/// Metadata returned when a plugin transforms a page image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageTransformResult {
+    #[serde(default = "default_png_mime")]
+    pub mime_type: String,
+}
+
+/// Wrapper for nullable plugin contract return values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NullableWireResult<T> {
+    #[serde(default = "default_none")]
+    pub value: Option<T>,
+}
+
+const fn default_none<T>() -> Option<T> {
+    None
+}
+
+/// Reading session lifecycle events emitted to interested plugins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReadingSessionEvent {
+    ChapterOpened {
+        session: PluginSessionContext,
+    },
+    PageChanged {
+        session: PluginSessionContext,
+        #[serde(rename = "pageIndex")]
+        page_index: i32,
+        #[serde(rename = "pageCount")]
+        page_count: i32,
+    },
+    ChapterClosed {
+        session: PluginSessionContext,
+    },
 }
 
 /// Sidecar ping reply.
@@ -559,6 +990,7 @@ pub struct FetchImageReply {
     pub path: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDescribeReply {
@@ -692,5 +1124,176 @@ mod browser_model_tests {
             Some("No Chromium-based browser found")
         );
         assert!(status.session.is_none());
+    }
+}
+
+#[cfg(test)]
+mod plugin_model_tests {
+    use super::*;
+
+    #[test]
+    fn setting_item_and_value_round_trip() {
+        let items = vec![
+            SettingItem::Toggle {
+                key: "enabled".into(),
+                title: "Enabled".into(),
+                summary: Some("Turn on".into()),
+                default: true,
+            },
+            SettingItem::Text {
+                key: "api_key".into(),
+                title: "API Key".into(),
+                summary: None,
+                default: String::new(),
+                secret: true,
+            },
+            SettingItem::Choice {
+                key: "lang".into(),
+                title: "Language".into(),
+                summary: None,
+                options: vec![SettingOption {
+                    value: "en".into(),
+                    label: "English".into(),
+                }],
+                default: "en".into(),
+            },
+            SettingItem::Slider {
+                key: "scale".into(),
+                title: "Scale".into(),
+                summary: None,
+                min: 0.5,
+                max: 2.0,
+                step: 0.1,
+                default: 1.0,
+            },
+            SettingItem::Header {
+                title: "General".into(),
+                summary: None,
+                key: String::new(),
+            },
+        ];
+        let payload = PluginSettingsPayload {
+            schema: PluginSettingsSchema { items },
+            values: BTreeMap::from([
+                ("enabled".into(), SettingValue::Bool { value: false }),
+                (
+                    "api_key".into(),
+                    SettingValue::Str {
+                        value: "secret".into(),
+                    },
+                ),
+                ("scale".into(), SettingValue::Num { value: 1.5 }),
+            ]),
+        };
+        let encoded = serde_json::to_string(&payload).expect("serialize settings");
+        let decoded: PluginSettingsPayload =
+            serde_json::from_str(&encoded).expect("deserialize settings");
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn overlay_result_round_trip_and_rect_clamp() {
+        let rect = NormalizedRect {
+            left: -0.1,
+            top: 0.2,
+            right: 1.4,
+            bottom: 0.8,
+        };
+        assert_eq!(
+            rect.clamped(),
+            NormalizedRect {
+                left: 0.0,
+                top: 0.2,
+                right: 1.0,
+                bottom: 0.8,
+            }
+        );
+
+        let raw = serde_json::json!({
+            "boxes": [{
+                "id": "b1",
+                "rect": { "left": 0.1, "top": 0.2, "right": 0.5, "bottom": 0.6 },
+                "originalText": "こんにちは",
+                "translatedText": "Hello",
+                "mask": { "offset": 0, "length": 128 },
+                "style": {}
+            }]
+        });
+        let res: OverlayResult = serde_json::from_value(raw).expect("parse overlay");
+        assert_eq!(res.boxes.len(), 1);
+        assert_eq!(res.boxes[0].style, BoxTextStyle::default());
+        assert_eq!(
+            res.boxes[0].mask.as_ref().map(|m| m.mime_type.as_str()),
+            Some("image/png")
+        );
+        let back = serde_json::to_string(&res).expect("re-serialize overlay");
+        let parsed: OverlayResult = serde_json::from_str(&back).expect("re-parse overlay");
+        assert_eq!(parsed, res);
+    }
+
+    #[test]
+    fn reader_action_uses_uppercase_kind() {
+        let toggle = ReaderAction {
+            id: "overlay".into(),
+            title: "Overlay".into(),
+            icon: Some("eye".into()),
+            kind: ReaderActionKind::Toggle,
+            initial_state: true,
+        };
+        let v = serde_json::to_value(&toggle).expect("serialize action");
+        assert_eq!(v["kind"], "TOGGLE");
+
+        let btn: ReaderAction = serde_json::from_value(serde_json::json!({
+            "id": "refresh",
+            "title": "Refresh",
+            "kind": "BUTTON"
+        }))
+        .expect("parse button");
+        assert_eq!(btn.kind, ReaderActionKind::Button);
+    }
+
+    #[test]
+    fn reading_session_event_wire_format() {
+        let session = PluginSessionContext {
+            content_type: PluginContentType::Manga,
+            manga_id: 1,
+            chapter_id: 2,
+            source_id: 3,
+            manga_title: "Test".into(),
+            chapter_name: "Ch. 1".into(),
+            chapter_number: 1.0,
+            cover_url: None,
+            incognito: false,
+        };
+        let event = ReadingSessionEvent::PageChanged {
+            session,
+            page_index: 4,
+            page_count: 20,
+        };
+        let v = serde_json::to_value(&event).expect("serialize event");
+        assert_eq!(v["type"], "page_changed");
+        assert_eq!(v["pageIndex"], 4);
+        assert_eq!(v["pageCount"], 20);
+        let back: ReadingSessionEvent = serde_json::from_value(v).expect("parse event");
+        assert_eq!(back, event);
+    }
+
+    #[test]
+    fn plugin_info_helpers_and_round_trip() {
+        let raw = serde_json::json!({
+            "packageName": "rie_zel.komakit.plugin.sample",
+            "id": "sample",
+            "name": "Sample",
+            "capabilities": ["reader_overlay"],
+            "contentTypes": ["manga", "webtoon"],
+            "platforms": ["desktop"],
+            "enabled": true
+        });
+        let info: PluginInfo = serde_json::from_value(raw).expect("parse plugin info");
+        assert!(info.has_capability("reader_overlay"));
+        assert!(!info.has_capability("tts"));
+        assert!(info.supports_desktop());
+        assert!(info.supports_content_type("manga"));
+        assert!(!info.supports_content_type("novel"));
     }
 }

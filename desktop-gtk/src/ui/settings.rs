@@ -140,6 +140,20 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         });
     }
     reader_group.add(&scale_row);
+
+    let borders_row = adw::SwitchRow::builder()
+        .title("Show plugin overlay borders")
+        .subtitle("Draw subtle cyan borders around translated speech bubbles")
+        .active(ctx.data.borrow().prefs.show_plugin_overlay_borders)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        borders_row.connect_active_notify(move |r| {
+            ctx_c.data.borrow_mut().prefs.show_plugin_overlay_borders = r.is_active();
+            ctx_c.persist();
+        });
+    }
+    reader_group.add(&borders_row);
     page.add(&reader_group);
     page.add(&local_source_group(ctx));
     page.add(&browser_group(ctx));
@@ -378,6 +392,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
 
     let cache_row = adw::ActionRow::builder()
         .title("Clear cover and page cache")
+        .subtitle("Covers, pages, and cached chapter metadata")
         .build();
     let clear_btn = gtk4::Button::with_label("Clear");
     clear_btn.set_valign(gtk4::Align::Center);
@@ -385,15 +400,24 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         let ctx_c = ctx.clone();
         clear_btn.connect_clicked(move |_| {
             let sc = ctx_c.sidecar_client();
+            let cache = ctx_c.cache.clone();
             let ctx_d = ctx_c.clone();
             spawn_bg(
-                move || sc.clear_cache(),
-                move |res| match res {
+                move || {
+                    let gtk_bytes = cache.clear_all();
+                    let sc_res = sc.clear_cache();
+                    let _ = sc.plugin_clear_cache(None);
+                    (sc_res, gtk_bytes)
+                },
+                move |(res, gtk_bytes)| match res {
                     Ok(v) => {
-                        let bytes = v.get("removedBytes").and_then(|x| x.as_u64()).unwrap_or(0);
-                        ctx_d.toast(&format!("Cleared {} KB", bytes / 1024));
+                        let sc_bytes = v.get("removedBytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                        ctx_d.toast(&format!("Cleared {} KB", (sc_bytes + gtk_bytes) / 1024));
                     }
-                    Err(err) => ctx_d.toast(&format!("Clear cache failed: {err}")),
+                    Err(err) => ctx_d.toast(&format!(
+                        "Cleared {} KB local cache; sidecar clear failed: {err}",
+                        gtk_bytes / 1024
+                    )),
                 },
             );
         });
