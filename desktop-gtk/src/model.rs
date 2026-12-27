@@ -373,10 +373,14 @@ pub struct AppPrefs {
     pub show_nsfw_in_repos: bool,
     #[serde(default = "default_true")]
     pub show_plugin_overlay_borders: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_start: bool,
     #[serde(default)]
     pub sidecar_cmd: Option<String>,
     #[serde(default)]
     pub spike_apks_dir: Option<String>,
+    #[serde(default)]
+    pub shortcuts: BTreeMap<crate::shortcuts::ShortcutAction, Option<String>>,
 }
 
 const fn default_true() -> bool {
@@ -406,8 +410,10 @@ impl Default for AppPrefs {
             default_category_id: None,
             show_nsfw_in_repos: true,
             show_plugin_overlay_borders: true,
+            check_updates_on_start: true,
             sidecar_cmd: None,
             spike_apks_dir: None,
+            shortcuts: BTreeMap::new(),
         }
     }
 }

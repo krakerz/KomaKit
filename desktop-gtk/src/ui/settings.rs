@@ -2,6 +2,7 @@
 
 use crate::app::{AppCtx, RefreshSlot, spawn_bg};
 use crate::model::{BrowserStatus, LocalDir, ReaderMode, ReaderScale, ReadingDirection};
+use crate::shortcuts::{self, KeyCombo, ShortcutAction};
 use crate::store::{add_category, delete_category, move_category, rename_category};
 use crate::ui::{open_folder, wrap_row};
 use gtk4::glib;
@@ -155,6 +156,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     }
     reader_group.add(&borders_row);
     page.add(&reader_group);
+    page.add(&shortcuts_group(ctx));
     page.add(&local_source_group(ctx));
     page.add(&browser_group(ctx));
 
@@ -425,6 +427,8 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     cache_row.add_suffix(&clear_btn);
     sys_group.add(&cache_row);
     page.add(&sys_group);
+
+    page.add(&crate::ui::app_updates::build_updates_group(ctx));
 
     let logs_group = adw::PreferencesGroup::builder()
         .title("Troubleshooting")
@@ -743,4 +747,214 @@ fn browser_group(ctx: &AppCtx) -> adw::PreferencesGroup {
     auto_btn.connect_clicked(move |_| set_path(None));
 
     group
+}
+
+fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Keyboard Shortcuts")
+        .build();
+
+    let badges: Rc<Vec<(ShortcutAction, gtk4::Button)>> = Rc::new(
+        ShortcutAction::ALL
+            .iter()
+            .copied()
+            .map(|action| {
+                let btn = gtk4::Button::builder()
+                    .css_classes(["flat", "monospace"])
+                    .valign(gtk4::Align::Center)
+                    .build();
+                (action, btn)
+            })
+            .collect(),
+    );
+
+    let refresh_badges: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        let badges = Rc::clone(&badges);
+        Rc::new(move || {
+            let data = ctx.data.borrow();
+            let overrides = &data.prefs.shortcuts;
+            for (action, btn) in badges.iter() {
+                if let Some(combo) = shortcuts::binding(overrides, *action) {
+                    btn.set_label(&combo.display_label());
+                    btn.remove_css_class("dim-label");
+                } else {
+                    btn.set_label("Unset");
+                    btn.add_css_class("dim-label");
+                }
+            }
+        })
+    };
+    refresh_badges();
+
+    let reset_all_btn = gtk4::Button::builder()
+        .label("Reset defaults")
+        .css_classes(["flat"])
+        .valign(gtk4::Align::Center)
+        .build();
+    {
+        let ctx = ctx.clone();
+        let refresh = Rc::clone(&refresh_badges);
+        reset_all_btn.connect_clicked(move |_| {
+            shortcuts::reset_all(&mut ctx.data.borrow_mut().prefs.shortcuts);
+            ctx.persist();
+            refresh();
+            ctx.toast("Shortcuts reset to defaults");
+        });
+    }
+    group.set_header_suffix(Some(&reset_all_btn));
+
+    for (action, badge_btn) in badges.iter() {
+        let action = *action;
+        let mut builder = adw::ActionRow::builder()
+            .title(action.label())
+            .activatable(true);
+        if let Some(sub) = action.subtitle() {
+            builder = builder.subtitle(sub);
+        }
+        let row = builder.build();
+        row.add_suffix(badge_btn);
+        row.set_activatable_widget(Some(badge_btn));
+
+        let ctx_c = ctx.clone();
+        let refresh = Rc::clone(&refresh_badges);
+        badge_btn.connect_clicked(move |_| {
+            open_shortcut_dialog(&ctx_c, action, Rc::clone(&refresh));
+        });
+        group.add(&row);
+    }
+
+    group
+}
+
+fn open_shortcut_dialog(ctx: &AppCtx, action: ShortcutAction, refresh: Rc<dyn Fn()>) {
+    let dialog = adw::Dialog::builder()
+        .title(format!("Shortcut: {}", action.label()))
+        .content_width(360)
+        .build();
+
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let body = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+
+    let instructions = gtk4::Label::builder()
+        .label("Press any key combination to bind.\nPress Escape to cancel.")
+        .justify(gtk4::Justification::Center)
+        .wrap(true)
+        .build();
+    body.append(&instructions);
+
+    let current_text = {
+        let data = ctx.data.borrow();
+        shortcuts::binding(&data.prefs.shortcuts, action)
+            .map_or_else(|| "Unset".to_owned(), |c| c.display_label())
+    };
+    let current_lbl = gtk4::Label::builder()
+        .label(format!("Current: {current_text}"))
+        .css_classes(["dim-label", "monospace"])
+        .justify(gtk4::Justification::Center)
+        .build();
+    body.append(&current_lbl);
+
+    let btn_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::Center)
+        .margin_top(8)
+        .build();
+
+    let clear_btn = gtk4::Button::builder().label("Clear").build();
+    let reset_btn = gtk4::Button::builder().label("Reset").build();
+    let cancel_btn = gtk4::Button::builder().label("Cancel").build();
+    btn_row.append(&clear_btn);
+    btn_row.append(&reset_btn);
+    btn_row.append(&cancel_btn);
+    body.append(&btn_row);
+
+    toolbar.set_content(Some(&body));
+    dialog.set_child(Some(&toolbar));
+
+    {
+        let ctx = ctx.clone();
+        let refresh = Rc::clone(&refresh);
+        let dlg = dialog.clone();
+        clear_btn.connect_clicked(move |_| {
+            shortcuts::set_binding(&mut ctx.data.borrow_mut().prefs.shortcuts, action, None);
+            ctx.persist();
+            refresh();
+            dlg.close();
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        let refresh = Rc::clone(&refresh);
+        let dlg = dialog.clone();
+        reset_btn.connect_clicked(move |_| {
+            let conflict =
+                shortcuts::reset_action(&mut ctx.data.borrow_mut().prefs.shortcuts, action);
+            ctx.persist();
+            refresh();
+            if let Some(other) = conflict {
+                ctx.toast(&format!("Reassigned from {}", other.label()));
+            }
+            dlg.close();
+        });
+    }
+    {
+        let dlg = dialog.clone();
+        cancel_btn.connect_clicked(move |_| {
+            dlg.close();
+        });
+    }
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let ctx = ctx.clone();
+        let refresh = Rc::clone(&refresh);
+        let dlg = dialog.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, state| {
+            let mods = state
+                & (gtk4::gdk::ModifierType::CONTROL_MASK
+                    | gtk4::gdk::ModifierType::ALT_MASK
+                    | gtk4::gdk::ModifierType::SHIFT_MASK);
+            if key == gtk4::gdk::Key::Escape && mods.is_empty() {
+                dlg.close();
+                return glib::Propagation::Stop;
+            }
+            if let Some(combo) = KeyCombo::from_gdk(key, state) {
+                let conflict = shortcuts::set_binding(
+                    &mut ctx.data.borrow_mut().prefs.shortcuts,
+                    action,
+                    Some(combo),
+                );
+                ctx.persist();
+                refresh();
+                if let Some(other) = conflict {
+                    ctx.toast(&format!("Reassigned from {}", other.label()));
+                }
+                dlg.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    dialog.add_controller(key_ctrl);
+
+    ctx.capturing_shortcut.set(true);
+    dialog.connect_closed({
+        let capturing = Rc::clone(&ctx.capturing_shortcut);
+        move |_| capturing.set(false)
+    });
+
+    dialog.present(Some(&ctx.window));
 }

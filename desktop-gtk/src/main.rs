@@ -11,9 +11,11 @@ mod cache;
 mod logging;
 mod model;
 mod repos;
+mod shortcuts;
 mod sidecar;
 mod store;
 mod ui;
+mod update;
 
 use crate::app::{AppCtx, Route, start_extension_loader};
 use crate::sidecar::SidecarClient;
@@ -68,10 +70,18 @@ fn main() -> gtk4::glib::ExitCode {
 
     logging::init(&default_home_dir());
     logging::crash_if_asked();
+    update::clean_up_previous();
 
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(build_ui);
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+            return;
+        }
+        build_ui(app);
+    });
     let code = app.run();
+    update::spawn_pending_relaunch();
     tracing::info!("KomaKit closed");
     code
 }
@@ -201,8 +211,12 @@ fn build_ui(app: &adw::Application) {
         refresh_browse_cb: Rc::new(RefCell::new(None)),
         refresh_global_search_cb: Rc::new(RefCell::new(None)),
         refresh_downloads_cb: Rc::new(RefCell::new(None)),
+        toggle_sidebar_cb: Rc::new(RefCell::new(None)),
+        sync_layout_cb: Rc::new(RefCell::new(None)),
+        reader_title: Rc::new(RefCell::new(None)),
         active_download: Rc::new(RefCell::new(None)),
         pending_global_query: Rc::new(RefCell::new(None)),
+        capturing_shortcut: Rc::new(Cell::new(false)),
     };
 
     // Content stack
@@ -232,8 +246,33 @@ fn build_ui(app: &adw::Application) {
     content_stack.set_visible_child_name("library");
 
     let content_header = adw::HeaderBar::new();
+    content_header.set_show_start_title_buttons(false);
     let content_title = adw::WindowTitle::new("Library", "KomaKit Desktop");
     content_header.set_title_widget(Some(&content_title));
+
+    let sidebar_btn = gtk4::ToggleButton::builder()
+        .icon_name("kk-sidebar-symbolic")
+        .css_classes(["flat"])
+        .tooltip_text("Toggle sidebar")
+        .active(true)
+        .build();
+    content_header.pack_start(&sidebar_btn);
+
+    let return_reader_content = adw::ButtonContent::builder()
+        .icon_name("kk-reader-symbolic")
+        .label("Reader")
+        .build();
+    let return_reader_btn = gtk4::Button::builder()
+        .child(&return_reader_content)
+        .css_classes(["suggested-action"])
+        .tooltip_text("Return to reader")
+        .visible(false)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        return_reader_btn.connect_clicked(move |_| ctx_c.resume_reader_pane());
+    }
+    content_header.pack_end(&return_reader_btn);
 
     let content_tv = adw::ToolbarView::new();
     content_tv.add_top_bar(&content_header);
@@ -243,6 +282,7 @@ fn build_ui(app: &adw::Application) {
     // Sidebar navigation
     let sidebar_tv = adw::ToolbarView::new();
     let sidebar_header = adw::HeaderBar::new();
+    sidebar_header.set_show_end_title_buttons(false);
     sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("KomaKit", "")));
     sidebar_tv.add_top_bar(&sidebar_header);
 
@@ -282,33 +322,199 @@ fn build_ui(app: &adw::Application) {
     sidebar_box.append(&status_label);
     sidebar_tv.set_content(Some(&sidebar_box));
 
-    let split = adw::NavigationSplitView::builder()
-        .sidebar(&adw::NavigationPage::new(&sidebar_tv, "KomaKit"))
-        .content(&adw::NavigationPage::new(&content_tv, "Library"))
-        .min_sidebar_width(200.0)
-        .max_sidebar_width(240.0)
-        // Shrinking the window keeps the open view in sight, not the sidebar.
-        .show_content(true)
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&sidebar_tv)
+        .content(&content_tv)
+        .min_sidebar_width(180.0)
+        .max_sidebar_width(220.0)
+        .pin_sidebar(false)
+        .show_sidebar(true)
+        .build();
+    split
+        .bind_property("show-sidebar", &sidebar_btn, "active")
+        .bidirectional()
+        .sync_create()
         .build();
     toast_overlay.set_child(Some(&split));
+
+    let user_sidebar_open = Rc::new(Cell::new(true));
+    let syncing_layout = Rc::new(Cell::new(false));
+    let prev_collapsed = Rc::new(Cell::new(false));
+    {
+        let user_sidebar_open = Rc::clone(&user_sidebar_open);
+        let syncing_layout = Rc::clone(&syncing_layout);
+        split.connect_show_sidebar_notify(move |s| {
+            if !syncing_layout.get() && !s.is_collapsed() {
+                user_sidebar_open.set(s.shows_sidebar());
+            }
+        });
+    }
+
     let pinned_row = Rc::new(RefCell::new(None));
-    let single_pane = add_breakpoints(
+    let narrow_sidebar = Rc::new(Cell::new(false));
+    let single_pane = Rc::new(Cell::new(false));
+    let current_nav_title = Rc::new(RefCell::new(String::from("Library")));
+    let prev_reader_showing = Rc::new(Cell::new(false));
+
+    let sync_layout: Rc<dyn Fn()> = {
+        let narrow_sidebar = Rc::clone(&narrow_sidebar);
+        let single_pane = Rc::clone(&single_pane);
+        let right_stack = right_stack.clone();
+        let reader_slot = ctx.reader_slot.clone();
+        let content_stack = content_stack.clone();
+        let content_title = content_title.clone();
+        let current_nav_title = Rc::clone(&current_nav_title);
+        let return_reader_btn = return_reader_btn.clone();
+        let reader_title = Rc::clone(&ctx.reader_title);
+        let split = split.clone();
+        let user_sidebar_open = Rc::clone(&user_sidebar_open);
+        let syncing_layout = Rc::clone(&syncing_layout);
+        let prev_collapsed = Rc::clone(&prev_collapsed);
+        let prev_reader_showing = Rc::clone(&prev_reader_showing);
+        Rc::new(move || {
+            let right_visible = right_stack.is_visible();
+            let reader_showing =
+                right_visible && right_stack.visible_child_name().as_deref() == Some("reader");
+            let has_reader = reader_slot.first_child().is_some();
+            let state = compute_layout(LayoutInput {
+                narrow_sidebar: narrow_sidebar.get(),
+                single_pane: single_pane.get(),
+                right_visible,
+                reader_showing,
+                has_reader,
+                user_sidebar_open: user_sidebar_open.get(),
+            });
+
+            content_stack.set_visible(state.content_visible);
+            return_reader_btn.set_visible(state.return_reader_visible);
+            if reader_showing {
+                let title_text = reader_title
+                    .borrow()
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or("Reader")
+                    .to_owned();
+                content_title.set_title(&title_text);
+            } else {
+                content_title.set_title(&current_nav_title.borrow());
+            }
+            if state.return_reader_visible {
+                let tooltip = reader_title
+                    .borrow()
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .map_or_else(
+                        || "Return to reader".to_owned(),
+                        |t| format!("Return to {t}"),
+                    );
+                return_reader_btn.set_tooltip_text(Some(&tooltip));
+            }
+
+            let was_collapsed = prev_collapsed.replace(state.sidebar_collapsed);
+            let was_reader_showing = prev_reader_showing.replace(reader_showing);
+            if state.sidebar_collapsed != was_collapsed {
+                syncing_layout.set(true);
+                split.set_collapsed(state.sidebar_collapsed);
+                split.set_show_sidebar(state.sidebar_open_on_transition);
+                syncing_layout.set(false);
+            } else if reader_showing && !was_reader_showing && split.shows_sidebar() {
+                syncing_layout.set(true);
+                split.set_show_sidebar(false);
+                syncing_layout.set(false);
+            }
+        })
+    };
+
+    {
+        let sync = Rc::clone(&sync_layout);
+        *ctx.sync_layout_cb.borrow_mut() = Some(Box::new(move || sync()));
+    }
+    {
+        let split = split.clone();
+        *ctx.toggle_sidebar_cb.borrow_mut() = Some(Box::new(move || {
+            split.set_show_sidebar(!split.shows_sidebar());
+        }));
+    }
+
+    {
+        let key_ctrl = gtk4::EventControllerKey::new();
+        key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let ctx_c = ctx.clone();
+        let win_weak = window.downgrade();
+        key_ctrl.connect_key_pressed(move |_, key, _, state| {
+            let Some(win) = win_weak.upgrade() else {
+                return gtk4::glib::Propagation::Proceed;
+            };
+            if ctx_c.capturing_shortcut.get() {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            let Some(combo) = shortcuts::KeyCombo::from_gdk(key, state) else {
+                return gtk4::glib::Propagation::Proceed;
+            };
+            if let Some(focus) = gtk4::prelude::GtkWindowExt::focus(&win)
+                && (focus.is::<gtk4::Editable>() || focus.is::<gtk4::TextView>())
+                && !combo.ctrl
+                && !combo.alt
+                && !combo.is_function_key()
+            {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            let action = {
+                let data = ctx_c.data.borrow();
+                shortcuts::lookup(
+                    &data.prefs.shortcuts,
+                    &combo,
+                    shortcuts::ShortcutScope::Window,
+                )
+            };
+            match action {
+                Some(shortcuts::ShortcutAction::ToggleSidebar) => ctx_c.toggle_sidebar(),
+                Some(shortcuts::ShortcutAction::ToggleFullscreen) => {
+                    if win.is_fullscreen() {
+                        win.unfullscreen();
+                    } else {
+                        win.fullscreen();
+                    }
+                }
+                _ => return gtk4::glib::Propagation::Proceed,
+            }
+            gtk4::glib::Propagation::Stop
+        });
+        window.add_controller(key_ctrl);
+    }
+
+    add_breakpoints(
         &window,
         &split,
         &nav_list,
         &pinned_row,
-        &content_stack,
+        &narrow_sidebar,
+        &single_pane,
         &right_stack,
+        &sync_layout,
     );
-    // Brings the chosen view to the front when the sidebar or the right pane covers it.
+
+    // Brings the chosen view to the front, parking any open reader instead of destroying it.
     let reveal_content = {
         let ctx = ctx.clone();
         let split = split.clone();
+        let single_pane = Rc::clone(&single_pane);
         move || {
-            if single_pane.get() && ctx.right_stack.get_visible() {
-                ctx.close_right_pane();
+            if ctx.right_stack.is_visible() {
+                if ctx.right_stack.visible_child_name().as_deref() == Some("reader") {
+                    ctx.park_reader_pane();
+                } else if single_pane.get() {
+                    if ctx.reader_slot.first_child().is_some() {
+                        ctx.right_stack.set_visible(false);
+                        ctx.sync_layout();
+                    } else {
+                        ctx.close_right_pane();
+                    }
+                }
             }
-            split.set_show_content(true);
+            if split.is_collapsed() {
+                split.set_show_sidebar(false);
+            }
         }
     };
 
@@ -316,6 +522,8 @@ fn build_ui(app: &adw::Application) {
     {
         let stack = content_stack.clone();
         let title = content_title.clone();
+        let current_nav_title = Rc::clone(&current_nav_title);
+        let right_stack_for_nav = right_stack.clone();
         let nav = nav_list.clone();
         let hist_refresh = Rc::clone(&history.refresh);
         let dl_refresh = Rc::clone(&downloads.refresh);
@@ -335,7 +543,12 @@ fn build_ui(app: &adw::Application) {
             let idx = row.index() as usize;
             if let Some((name, label, _)) = items.get(idx) {
                 stack.set_visible_child_name(name);
-                title.set_title(label);
+                *current_nav_title.borrow_mut() = (*label).to_owned();
+                let reader_showing = right_stack_for_nav.is_visible()
+                    && right_stack_for_nav.visible_child_name().as_deref() == Some("reader");
+                if !reader_showing {
+                    title.set_title(label);
+                }
                 if *name == "history" {
                     hist_refresh();
                 } else if *name == "downloads" {
@@ -413,45 +626,103 @@ fn build_ui(app: &adw::Application) {
             .build();
         toast_overlay.add_toast(toast);
     }
+    crate::ui::app_updates::check_on_startup(&ctx);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutInput {
+    narrow_sidebar: bool,
+    single_pane: bool,
+    right_visible: bool,
+    reader_showing: bool,
+    has_reader: bool,
+    user_sidebar_open: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutState {
+    content_visible: bool,
+    return_reader_visible: bool,
+    sidebar_collapsed: bool,
+    sidebar_open_on_transition: bool,
+}
+
+#[must_use]
+fn compute_layout(input: LayoutInput) -> LayoutState {
+    let sidebar_collapsed = input.narrow_sidebar || input.reader_showing;
+    let content_visible = !input.reader_showing && !(input.single_pane && input.right_visible);
+    let return_reader_visible = input.has_reader && !input.reader_showing;
+    let sidebar_open_on_transition = if sidebar_collapsed {
+        false
+    } else {
+        input.user_sidebar_open
+    };
+    LayoutState {
+        content_visible,
+        return_reader_visible,
+        sidebar_collapsed,
+        sidebar_open_on_transition,
+    }
+}
+
+/// Computes the next active breakpoint level (0 = wide, 1 = single pane, 2 = narrow sidebar).
+#[must_use]
+fn apply_breakpoint(active_bp: u8, bp: u8, applying: bool) -> u8 {
+    if applying {
+        bp
+    } else if active_bp == bp {
+        0
+    } else {
+        active_bp
+    }
+}
+
+/// Returns `(single_pane, narrow_sidebar)` flags for the given active breakpoint level.
+#[must_use]
+fn breakpoint_flags(active_bp: u8) -> (bool, bool) {
+    (active_bp >= 1, active_bp >= 2)
 }
 
 /// Adapts the window to narrow widths: first the right pane takes the list's place, then the
-/// sidebar becomes its own page. The returned flag is set while only one pane is shown;
-/// `pinned_row` holds the selected row during a layout change, when GTK moves the focus and
-/// would select another one.
+/// sidebar collapses into an overlay drawer. `pinned_row` holds the selected row during a layout
+/// change, when GTK moves the focus and would select another one.
+#[allow(clippy::too_many_arguments)]
 fn add_breakpoints(
     window: &adw::ApplicationWindow,
-    split: &adw::NavigationSplitView,
+    split: &adw::OverlaySplitView,
     nav_list: &gtk4::ListBox,
     pinned_row: &Rc<RefCell<Option<gtk4::ListBoxRow>>>,
-    content_stack: &gtk4::Stack,
+    narrow_sidebar: &Rc<Cell<bool>>,
+    single_pane: &Rc<Cell<bool>>,
     right_stack: &gtk4::Stack,
-) -> Rc<Cell<bool>> {
-    let single_pane = Rc::new(Cell::new(false));
-    let sync = {
-        let single_pane = Rc::clone(&single_pane);
-        let content_stack = content_stack.clone();
-        move |right: &gtk4::Stack| {
-            content_stack.set_visible(!(single_pane.get() && right.get_visible()));
-        }
-    };
-    right_stack.connect_visible_notify(sync.clone());
+    sync_layout: &Rc<dyn Fn()>,
+) {
+    right_stack.connect_visible_notify({
+        let sync = Rc::clone(sync_layout);
+        move |_| sync()
+    });
+    right_stack.connect_visible_child_name_notify({
+        let sync = Rc::clone(sync_layout);
+        move |_| sync()
+    });
 
-    // The last matching breakpoint wins, so the narrowest comes last.
-    for (width, collapse) in [(SINGLE_PANE_WIDTH, false), (SIDEBAR_COLLAPSE_WIDTH, true)] {
+    // Libadwaita only keeps the last matching breakpoint active, so track a single level.
+    let active_bp = Rc::new(Cell::new(0u8));
+    for (width, bp_level) in [(SINGLE_PANE_WIDTH, 1u8), (SIDEBAR_COLLAPSE_WIDTH, 2u8)] {
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             width,
             adw::LengthUnit::Px,
         ));
-        let set_narrow = {
+        let set_bp = {
             let split = split.clone();
             let nav_list = nav_list.clone();
             let pinned_row = Rc::clone(pinned_row);
-            let single_pane = Rc::clone(&single_pane);
-            let right_stack = right_stack.clone();
-            let sync = sync.clone();
-            move |narrow: bool| {
+            let active_bp = Rc::clone(&active_bp);
+            let narrow_sidebar = Rc::clone(narrow_sidebar);
+            let single_pane = Rc::clone(single_pane);
+            let sync = Rc::clone(sync_layout);
+            move |applying: bool| {
                 if pinned_row.borrow().is_none() {
                     pinned_row.replace(nav_list.selected_row());
                     // The focus moves within the next frames.
@@ -466,21 +737,21 @@ fn add_breakpoints(
                         gtk4::glib::ControlFlow::Break
                     });
                 }
-                single_pane.set(narrow);
-                sync(&right_stack);
-                if collapse {
-                    split.set_collapsed(narrow);
-                }
+                let next = apply_breakpoint(active_bp.get(), bp_level, applying);
+                active_bp.set(next);
+                let (sp, ns) = breakpoint_flags(next);
+                single_pane.set(sp);
+                narrow_sidebar.set(ns);
+                sync();
             }
         };
         breakpoint.connect_apply({
-            let set_narrow = set_narrow.clone();
-            move |_| set_narrow(true)
+            let set_bp = set_bp.clone();
+            move |_| set_bp(true)
         });
-        breakpoint.connect_unapply(move |_| set_narrow(false));
+        breakpoint.connect_unapply(move |_| set_bp(false));
         window.add_breakpoint(breakpoint);
     }
-    single_pane
 }
 
 /// Moves the divider so neither side of the split is narrower than it can be, when both can fit.
@@ -497,5 +768,202 @@ fn fit_panes(paned: &gtk4::Paned) {
     let high = paned.width() - min_width(&end) - 1;
     if low <= high {
         paned.set_position(paned.position().clamp(low, high));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LayoutInput, LayoutState, apply_breakpoint, breakpoint_flags, compute_layout};
+
+    #[test]
+    fn breakpoint_transitions_keep_single_pane_while_narrow() {
+        assert_eq!(breakpoint_flags(0), (false, false));
+        assert_eq!(breakpoint_flags(1), (true, false));
+        assert_eq!(breakpoint_flags(2), (true, true));
+
+        // Wide -> single pane -> narrow (apply before unapply)
+        let bp = apply_breakpoint(0, 1, true);
+        assert_eq!(breakpoint_flags(bp), (true, false));
+        let bp = apply_breakpoint(bp, 2, true);
+        assert_eq!(breakpoint_flags(bp), (true, true));
+        let bp = apply_breakpoint(bp, 1, false);
+        assert_eq!(breakpoint_flags(bp), (true, true));
+
+        // Narrow -> single pane (apply before unapply)
+        let bp = apply_breakpoint(2, 1, true);
+        assert_eq!(breakpoint_flags(bp), (true, false));
+        let bp = apply_breakpoint(bp, 2, false);
+        assert_eq!(breakpoint_flags(bp), (true, false));
+
+        // Narrow -> single pane (unapply before apply)
+        let bp = apply_breakpoint(2, 2, false);
+        assert_eq!(breakpoint_flags(bp), (false, false));
+        let bp = apply_breakpoint(bp, 1, true);
+        assert_eq!(breakpoint_flags(bp), (true, false));
+
+        // Narrow -> wide directly
+        let bp = apply_breakpoint(2, 2, false);
+        assert_eq!(breakpoint_flags(bp), (false, false));
+
+        // Wide -> narrow directly
+        let bp = apply_breakpoint(0, 2, true);
+        assert_eq!(breakpoint_flags(bp), (true, true));
+    }
+
+    #[test]
+    fn wide_browsing_respects_user_sidebar_open() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: false,
+                right_visible: false,
+                reader_showing: false,
+                has_reader: false,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: true,
+                return_reader_visible: false,
+                sidebar_collapsed: false,
+                sidebar_open_on_transition: true,
+            }
+        );
+
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: false,
+                right_visible: false,
+                reader_showing: false,
+                has_reader: false,
+                user_sidebar_open: false,
+            }),
+            LayoutState {
+                content_visible: true,
+                return_reader_visible: false,
+                sidebar_collapsed: false,
+                sidebar_open_on_transition: false,
+            }
+        );
+    }
+
+    #[test]
+    fn wide_details_keeps_two_pane_layout() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: false,
+                right_visible: true,
+                reader_showing: false,
+                has_reader: false,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: true,
+                return_reader_visible: false,
+                sidebar_collapsed: false,
+                sidebar_open_on_transition: true,
+            }
+        );
+    }
+
+    #[test]
+    fn wide_reader_collapses_sidebar_and_hides_content() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: false,
+                right_visible: true,
+                reader_showing: true,
+                has_reader: true,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: false,
+                return_reader_visible: false,
+                sidebar_collapsed: true,
+                sidebar_open_on_transition: false,
+            }
+        );
+    }
+
+    #[test]
+    fn wide_parked_reader_restores_sidebar_and_shows_return_button() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: false,
+                right_visible: false,
+                reader_showing: false,
+                has_reader: true,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: true,
+                return_reader_visible: true,
+                sidebar_collapsed: false,
+                sidebar_open_on_transition: true,
+            }
+        );
+    }
+
+    #[test]
+    fn wide_parked_reader_with_details_open_keeps_two_pane_and_return_button() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: false,
+                right_visible: true,
+                reader_showing: false,
+                has_reader: true,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: true,
+                return_reader_visible: true,
+                sidebar_collapsed: false,
+                sidebar_open_on_transition: true,
+            }
+        );
+    }
+
+    #[test]
+    fn narrow_single_pane_with_details_hides_content() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: false,
+                single_pane: true,
+                right_visible: true,
+                reader_showing: false,
+                has_reader: false,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: false,
+                return_reader_visible: false,
+                sidebar_collapsed: false,
+                sidebar_open_on_transition: true,
+            }
+        );
+    }
+
+    #[test]
+    fn narrow_sidebar_collapses_while_browsing() {
+        assert_eq!(
+            compute_layout(LayoutInput {
+                narrow_sidebar: true,
+                single_pane: true,
+                right_visible: false,
+                reader_showing: false,
+                has_reader: false,
+                user_sidebar_open: true,
+            }),
+            LayoutState {
+                content_visible: true,
+                return_reader_visible: false,
+                sidebar_collapsed: true,
+                sidebar_open_on_transition: false,
+            }
+        );
     }
 }

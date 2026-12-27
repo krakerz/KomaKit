@@ -1029,7 +1029,9 @@ impl SidecarClient {
     }
 
     pub fn plugin_uninstall(&self, package_name: &str) -> Result<bool> {
-        self.call_plugin("plugin.uninstall", json!({ "packageName": package_name }))
+        let reply: PluginUninstallReply =
+            self.call_plugin("plugin.uninstall", json!({ "packageName": package_name }))?;
+        Ok(reply.removed)
     }
 
     pub fn plugin_set_trust(&self, package_name: &str, trusted: bool) -> Result<PluginInfo> {
@@ -1059,10 +1061,11 @@ impl SidecarClient {
         key: &str,
         value: &SettingValue,
     ) -> Result<BTreeMap<String, SettingValue>> {
-        self.call_plugin(
+        let reply: PluginSetSettingReply = self.call_plugin(
             "plugin.set_setting",
             json!({ "packageName": package_name, "key": key, "value": value }),
-        )
+        )?;
+        Ok(reply.values)
     }
 
     pub fn plugin_clear_cache(&self, package_name: Option<&str>) -> Result<PluginClearCacheResult> {
@@ -1113,6 +1116,18 @@ impl SidecarClient {
     pub fn clear_cache(&self) -> Result<Value> {
         self.call("cache.clear", json!({}))
     }
+}
+
+#[derive(serde::Deserialize)]
+struct PluginUninstallReply {
+    #[serde(default)]
+    removed: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct PluginSetSettingReply {
+    #[serde(default)]
+    values: BTreeMap<String, SettingValue>,
 }
 
 fn retry_with_fresh_memo(
@@ -1621,5 +1636,29 @@ cat >/dev/null
         assert_eq!(bundled_jre_home(&start_file), Some(expected));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plugin_set_setting_reply_decodes_values_wrapper() {
+        let raw = r#"{"values":{"server_url":{"type":"str","value":"http://localhost:8080"},"enabled":{"type":"bool","value":true}}}"#;
+        let reply: PluginSetSettingReply =
+            serde_json::from_str(raw).expect("decode plugin.set_setting reply");
+        assert_eq!(
+            reply.values.get("server_url"),
+            Some(&SettingValue::Str {
+                value: "http://localhost:8080".to_owned(),
+            })
+        );
+        assert_eq!(
+            reply.values.get("enabled"),
+            Some(&SettingValue::Bool { value: true })
+        );
+    }
+
+    #[test]
+    fn plugin_uninstall_reply_decodes_removed_wrapper() {
+        let reply: PluginUninstallReply =
+            serde_json::from_str(r#"{"removed":true}"#).expect("decode plugin.uninstall reply");
+        assert!(reply.removed);
     }
 }

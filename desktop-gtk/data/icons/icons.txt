@@ -34,3 +34,5 @@ kk-eye-off-symbolic             eye-off
 kk-copy-symbolic                copy
 kk-sparkles-symbolic            sparkles
 kk-shield-alert-symbolic        shield-alert
+kk-sidebar-symbolic             panel-left
+kk-reader-symbolic              book-open

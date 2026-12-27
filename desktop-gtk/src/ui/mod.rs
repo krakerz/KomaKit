@@ -1,6 +1,7 @@
 use crate::app::AppCtx;
 use gtk4::prelude::*;
 
+pub mod app_updates;
 pub mod browse;
 pub mod browser_session;
 pub mod cover_grid;

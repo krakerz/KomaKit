@@ -1,6 +1,6 @@
 [package]
 name = "komakit-gtk"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Native GTK4/Libadwaita desktop frontend for KomaKit with JVM sidecar isolation"
 
@@ -20,6 +20,7 @@ pulldown-cmark = { version = "0.12", default-features = false }
 flate2 = "1"
 ureq = { version = "2", features = ["json"] }
 siphasher = "1"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

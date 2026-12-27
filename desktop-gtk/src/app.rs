@@ -10,7 +10,7 @@ use futures_channel::oneshot;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
@@ -65,8 +65,12 @@ pub struct AppCtx {
     pub refresh_browse_cb: OptAction,
     pub refresh_global_search_cb: OptAction,
     pub refresh_downloads_cb: OptAction,
+    pub toggle_sidebar_cb: OptAction,
+    pub sync_layout_cb: OptAction,
+    pub reader_title: Rc<RefCell<Option<String>>>,
     pub active_download: Rc<RefCell<Option<ActiveDownload>>>,
     pub pending_global_query: Rc<RefCell<Option<String>>>,
+    pub capturing_shortcut: Rc<Cell<bool>>,
 }
 
 impl AppCtx {
@@ -152,6 +156,23 @@ impl AppCtx {
         }
     }
 
+    pub fn toggle_sidebar(&self) {
+        if let Some(cb) = self.toggle_sidebar_cb.borrow().as_ref() {
+            cb();
+        }
+    }
+
+    pub fn sync_layout(&self) {
+        if let Some(cb) = self.sync_layout_cb.borrow().as_ref() {
+            cb();
+        }
+    }
+
+    pub fn set_reader_title(&self, title: Option<String>) {
+        *self.reader_title.borrow_mut() = title;
+        self.sync_layout();
+    }
+
     pub fn show_details_pane(&self, widget: &impl IsA<gtk4::Widget>) {
         while let Some(c) = self.details_slot.first_child() {
             self.details_slot.remove(&c);
@@ -167,6 +188,7 @@ impl AppCtx {
                 self.paned.set_position(pos);
             }
         }
+        self.sync_layout();
     }
 
     pub fn show_reader_pane(&self, widget: &impl IsA<gtk4::Widget>) {
@@ -175,14 +197,25 @@ impl AppCtx {
         }
         self.reader_slot.append(widget);
         self.right_stack.set_visible_child_name("reader");
-        let was_hidden = !self.right_stack.is_visible();
         self.right_stack.set_visible(true);
-        if was_hidden {
-            let total = self.paned.width();
-            if total > 400 {
-                let pos = ((total as f64 * 0.40) as i32).max(400.min(total - 260));
-                self.paned.set_position(pos);
-            }
+        self.sync_layout();
+    }
+
+    pub fn park_reader_pane(&self) {
+        if self.right_stack.is_visible()
+            && self.right_stack.visible_child_name().as_deref() == Some("reader")
+        {
+            self.right_stack.set_visible(false);
+            self.sync_layout();
+        }
+    }
+
+    pub fn resume_reader_pane(&self) {
+        if let Some(child) = self.reader_slot.first_child() {
+            self.right_stack.set_visible_child_name("reader");
+            self.right_stack.set_visible(true);
+            self.sync_layout();
+            child.grab_focus();
         }
     }
 
@@ -191,8 +224,10 @@ impl AppCtx {
             while let Some(c) = self.reader_slot.first_child() {
                 self.reader_slot.remove(&c);
             }
+            *self.reader_title.borrow_mut() = None;
             self.right_stack.set_visible_child_name("details");
             self.refresh_history();
+            self.sync_layout();
         } else {
             self.close_right_pane();
         }
@@ -205,9 +240,11 @@ impl AppCtx {
         while let Some(c) = self.details_slot.first_child() {
             self.details_slot.remove(&c);
         }
+        *self.reader_title.borrow_mut() = None;
         self.right_stack.set_visible(false);
         // The reader saves its last page when it is removed above.
         self.refresh_history();
+        self.sync_layout();
     }
 
     pub fn open_global_search(&self, query: Option<String>) {
