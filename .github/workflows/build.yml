@@ -167,7 +167,7 @@ jobs:
         run: |
           scripts/release-notes.sh "${{ steps.version.outputs.version }}" > release-notes.md
           if [ ! -s release-notes.md ]; then
-            prev_tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            prev_tag=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || true)
             if [ -n "$prev_tag" ]; then
               git log --format="- %s" "${prev_tag}..HEAD" > release-notes.md
             else

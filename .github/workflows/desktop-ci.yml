@@ -180,17 +180,29 @@ jobs:
           test -f release/komakit-desktop-linux-x86_64.tar.gz
           test -f release/komakit-desktop-windows-x86_64.zip
 
-      - name: Write release notes
+      - name: Extract changelog section
         if: steps.gate.outputs.released == 'false'
         run: |
-          cat <<'EOF' > release-notes.md
-          Early preview build of KomaKit Desktop (`desktop-gtk/` + `desktop-core/` JVM sidecar).
-
-          - Linux x86_64: `komakit-desktop-linux-x86_64.tar.gz`
-          - Windows x86_64: `komakit-desktop-windows-x86_64.zip`
-
-          Both include a minimal Java 25 runtime (jlink) — no separate Java install needed.
-          EOF
+          scripts/release-notes.sh "Desktop ${{ steps.version.outputs.version }}" > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            prev_tag=$(git describe --tags --match 'desktop-v*' --abbrev=0 2>/dev/null || true)
+            if [ -n "$prev_tag" ]; then
+              git log --format="- %s" "${prev_tag}..HEAD" -- desktop-gtk desktop-core > release-notes.md
+            else
+              git log --format="- %s" -n 20 HEAD -- desktop-gtk desktop-core > release-notes.md
+            fi
+          fi
+          {
+            echo ""
+            echo "### Downloads"
+            echo "- Linux x86_64: \`komakit-desktop-linux-x86_64.tar.gz\`"
+            echo "- Windows x86_64: \`komakit-desktop-windows-x86_64.zip\`"
+            echo ""
+            echo "Both bundles include a minimal Java 25 runtime (no separate Java install needed)."
+            echo ""
+            echo "---"
+            echo "[Full changelog](${{ github.server_url }}/${{ github.repository }}/blob/main/CHANGELOG.md)"
+          } >> release-notes.md
 
       - name: Draft release
         if: steps.gate.outputs.released == 'false'
@@ -201,7 +213,6 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: KomaKit Desktop ${{ steps.version.outputs.tag }}
           body_path: release-notes.md
-          generate_release_notes: true
           files: |
             release/komakit-desktop-linux-x86_64.tar.gz
             release/komakit-desktop-windows-x86_64.zip
