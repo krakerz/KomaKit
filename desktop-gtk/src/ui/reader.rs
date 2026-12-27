@@ -9,6 +9,7 @@ use crate::model::{
     ChapterItem, MangaItem, PageItem, PluginContentType, ReaderMode, ReaderRenderConfig,
     ReaderScale, ReadingDirection, ReadingProgress,
 };
+use crate::shortcuts::{self, KeyCombo, ShortcutAction, ShortcutScope};
 use crate::sidecar::{CancelToken, ChapterRef, MangaRef, SidecarClient};
 use crate::store::{now_ms, save_progress};
 use crate::ui::browser_session;
@@ -32,7 +33,9 @@ const NARROW_MAX_WIDTH: f64 = 560.0;
 const PLUGIN_LINE_MAX_WIDTH: f64 = 440.0;
 
 pub fn open_reader_window(ctx: &AppCtx, target: ReaderTarget) {
+    let title = target.manga.title.clone();
     let widget = build_reader_widget(ctx, target, false);
+    ctx.set_reader_title(Some(title));
     ctx.show_reader_pane(&widget);
 }
 
@@ -49,14 +52,35 @@ fn open_reader_popout(ctx: &AppCtx, target: ReaderTarget) {
 
     let key_ctrl = gtk4::EventControllerKey::new();
     let win_weak = win.downgrade();
-    key_ctrl.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape
-            && let Some(win) = win_weak.upgrade()
-        {
+    let ctx_c = ctx.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, state| {
+        let Some(combo) = KeyCombo::from_gdk(key, state) else {
+            return glib::Propagation::Proceed;
+        };
+        let Some(win) = win_weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let (close_hit, fullscreen_hit) = {
+            let data = ctx_c.data.borrow();
+            let shortcuts = &data.prefs.shortcuts;
+            (
+                shortcuts::binding(shortcuts, ShortcutAction::CloseReader).as_ref() == Some(&combo),
+                shortcuts::binding(shortcuts, ShortcutAction::ToggleFullscreen).as_ref()
+                    == Some(&combo),
+            )
+        };
+        if close_hit {
             win.close();
-            gtk4::glib::Propagation::Stop
+            glib::Propagation::Stop
+        } else if fullscreen_hit {
+            if win.is_fullscreen() {
+                win.unfullscreen();
+            } else {
+                win.fullscreen();
+            }
+            glib::Propagation::Stop
         } else {
-            gtk4::glib::Propagation::Proceed
+            glib::Propagation::Proceed
         }
     });
     win.add_controller(key_ctrl);
@@ -481,20 +505,40 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     next_ch_btn.connect_clicked(move |_| with(&weak, |r| r.newer_chapter()));
 
     let weak = Rc::downgrade(&reader);
-    let on_key = Rc::new(move |key: gdk::Key| {
+    let on_key = Rc::new(move |key: gdk::Key, state: gdk::ModifierType| {
         let Some(r) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
+        let Some(combo) = KeyCombo::from_gdk(key, state) else {
+            return glib::Propagation::Proceed;
+        };
+        let (action, claimed) = {
+            let data = r.ctx.data.borrow();
+            let shortcuts = &data.prefs.shortcuts;
+            (
+                shortcuts::lookup(shortcuts, &combo, ShortcutScope::Reader),
+                shortcuts::is_claimed(shortcuts, &combo),
+            )
+        };
         let forward = if r.right_to_left() { -1 } else { 1 };
-        match key {
-            gdk::Key::Right => r.step_page(forward),
-            gdk::Key::Left => r.step_page(-forward),
-            gdk::Key::Page_Down | gdk::Key::space => r.advance(1),
-            gdk::Key::Page_Up => r.advance(-1),
-            gdk::Key::bracketleft => r.older_chapter(),
-            gdk::Key::bracketright => r.newer_chapter(),
-            gdk::Key::Escape if !is_popout => r.ctx.back_to_details_pane(),
-            _ => return glib::Propagation::Proceed,
+        match action {
+            Some(ShortcutAction::PrevPage) => r.step_page(-forward),
+            Some(ShortcutAction::NextPage) => r.step_page(forward),
+            Some(ShortcutAction::PrevChapter) => r.older_chapter(),
+            Some(ShortcutAction::NextChapter) => r.newer_chapter(),
+            Some(ShortcutAction::RetranslatePage) => r.plugins.retranslate_current_page(),
+            Some(ShortcutAction::ToggleOverlay) => r.plugins.toggle_overlays(),
+            Some(ShortcutAction::CloseReader) if !is_popout => r.ctx.back_to_details_pane(),
+            Some(ShortcutAction::CloseReader) => return glib::Propagation::Proceed,
+            Some(_) => return glib::Propagation::Proceed,
+            None if combo.has_no_modifiers() && !claimed => match key {
+                gdk::Key::Page_Down | gdk::Key::space => r.advance(1),
+                gdk::Key::Page_Up => r.advance(-1),
+                gdk::Key::bracketleft => r.older_chapter(),
+                gdk::Key::bracketright => r.newer_chapter(),
+                _ => return glib::Propagation::Proceed,
+            },
+            None => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
     });
@@ -510,7 +554,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         let key_ctrl = gtk4::EventControllerKey::new();
         key_ctrl.set_propagation_phase(phase);
         let on_key = Rc::clone(&on_key);
-        key_ctrl.connect_key_pressed(move |_, key, _, _| on_key(key));
+        key_ctrl.connect_key_pressed(move |_, key, _, state| on_key(key, state));
         widget.add_controller(key_ctrl);
     }
 

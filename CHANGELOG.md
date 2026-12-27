@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.3.0] — 2026-12-27
+
+### Added
+- Collapsible sidebar toggle button in the top-left header bar (`F9` by default) that auto-collapses into an overlay drawer while reading
+- Full-width single-window reader that stays parked in the background when switching to another menu, with a "Reader" button in the header bar to jump right back
+- Customizable keyboard shortcuts in Settings → Keyboard Shortcuts (with modifier combos, conflict reassignment, and reset to defaults) for pages, chapters (`Shift+Left` / `Shift+Right`), re-translating the current page, toggling plugin overlays, toggling the sidebar, fullscreen, and closing the reader
+- In-app self-updater from published `desktop-v*` GitHub releases (startup check, Settings → App Updates, full Markdown release notes, SHA-256 verification, rollback on failure, and clean restart)
+
+### Fixed
+- Saving a plugin setting or uninstalling a plugin no longer shows a reply decoding error
+
 ## [Desktop 0.2.0] — 2026-12-27
 
 ### Added

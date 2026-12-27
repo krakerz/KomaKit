@@ -844,6 +844,7 @@ pub(super) struct ReaderPluginCoordinator {
     suppressed_plugins: RefCell<HashSet<String>>,
     toggled_overrides: RefCell<HashMap<(String, String), bool>>,
     overlays_visible: Cell<bool>,
+    eye_btn: RefCell<Option<gtk4::ToggleButton>>,
     lru: Rc<Mutex<OverlayLruCache>>,
     page_states: RefCell<HashMap<LruKey, PageStatus>>,
     page_meta: RefCell<HashMap<usize, PageMeta>>,
@@ -881,6 +882,7 @@ impl ReaderPluginCoordinator {
             suppressed_plugins: RefCell::new(HashSet::new()),
             toggled_overrides: RefCell::new(HashMap::new()),
             overlays_visible: Cell::new(true),
+            eye_btn: RefCell::new(None),
             lru: Rc::new(Mutex::new(OverlayLruCache::new(
                 LRU_MAX_ENTRIES,
                 LRU_MAX_BYTES,
@@ -1223,6 +1225,7 @@ impl ReaderPluginCoordinator {
     }
 
     pub(super) fn rebuild_plugin_bar(self: &Rc<Self>) {
+        self.eye_btn.replace(None);
         while let Some(c) = self.plugin_bar.first_child() {
             self.plugin_bar.remove(&c);
         }
@@ -1440,6 +1443,7 @@ impl ReaderPluginCoordinator {
                 }
             });
             self.plugin_bar.append(&eye_btn);
+            self.eye_btn.replace(Some(eye_btn));
 
             let refresh_btn = gtk4::Button::builder()
                 .icon_name("kk-sparkles-symbolic")
@@ -1454,6 +1458,34 @@ impl ReaderPluginCoordinator {
                 }
             });
             self.plugin_bar.append(&refresh_btn);
+        }
+    }
+
+    /// Re-runs active translation overlay plugins on currently visible pages.
+    pub(super) fn retranslate_current_page(self: &Rc<Self>) {
+        let has_active = {
+            let suppressed = self.suppressed_plugins.borrow();
+            self.overlay_plugins
+                .borrow()
+                .iter()
+                .any(|p| !suppressed.contains(&p.package_name))
+        };
+        if has_active {
+            self.request_visible_pages(true);
+        } else {
+            self.ctx.toast("No active translation plugin");
+        }
+    }
+
+    /// Toggles visibility of plugin overlays on rendered pages.
+    pub(super) fn toggle_overlays(self: &Rc<Self>) {
+        let vis = !self.overlays_visible.get();
+        let eye = self.eye_btn.borrow().clone();
+        if let Some(btn) = eye {
+            btn.set_active(vis);
+        } else {
+            self.overlays_visible.set(vis);
+            self.redraw_all_pages();
         }
     }
 
