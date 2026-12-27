@@ -119,14 +119,12 @@ class GetApplicationReleaseTest {
     private fun stableArguments(
         versionName: String,
         commitCount: Int = 0,
-        peek: Boolean = false,
     ) = GetApplicationRelease.Arguments(
         isFoss = false,
         isPreview = false,
         commitCount = commitCount,
         versionName = versionName,
         repository = "test",
-        peek = peek,
     )
 
     private fun previewArguments(commitCount: Int) = GetApplicationRelease.Arguments(
@@ -150,52 +148,49 @@ class GetApplicationReleaseTest {
     }
 
     @Test
-    fun `When several stable updates expect the smallest newer version only`() = runTest {
-        val next = release("v1.1.0")
+    fun `When several stable updates expect the newest version with all notes`() = runTest {
         coEvery { releaseService.releaseNotes(any()) } returns listOf(
+            release("v1.1.0"),
             release("v1.3.0"),
-            next,
             release("v1.2.0"),
             release("v0.9.0"),
         )
 
         val result = getApplicationRelease.await(stableArguments("v1.0.0"))
 
-        result shouldBe GetApplicationRelease.Result.NewUpdate(listOf(next).getLatest()!!)
-        val info = (result as GetApplicationRelease.Result.NewUpdate).release.info
-        info shouldContain "info v1.1.0"
-        info shouldNotContain "v1.2.0"
-        info shouldNotContain "v1.3.0"
+        result.shouldBeInstanceOf<GetApplicationRelease.Result.NewUpdate>()
+        result.release.version shouldBe "v1.3.0"
+        result.release.downloadLink shouldBe "http://example.com/v1.3.0.apk"
+        result shouldBe GetApplicationRelease.Result.NewUpdate(
+            listOf(release("v1.3.0"), release("v1.2.0"), release("v1.1.0")).getLatest()!!,
+        )
+        result.release.info shouldContain "info v1.1.0"
+        result.release.info shouldNotContain "v0.9.0"
     }
 
     @Test
-    fun `When several preview updates expect the smallest newer commit count only`() = runTest {
-        val next = release("r1050")
+    fun `When several preview updates expect the highest commit count`() = runTest {
         coEvery { releaseService.releaseNotes(any()) } returns listOf(
-            release("r1200"),
-            next,
             release("r1100"),
+            release("r1200"),
             release("r900"),
         )
 
         val result = getApplicationRelease.await(previewArguments(commitCount = 1000))
 
-        result shouldBe GetApplicationRelease.Result.NewUpdate(listOf(next).getLatest()!!)
+        result shouldBe GetApplicationRelease.Result.NewUpdate(
+            listOf(release("r1200"), release("r1100")).getLatest()!!,
+        )
     }
 
     @Test
-    fun `When installed version is older than all fetched releases expect the oldest one`() = runTest {
-        val oldest = release("v2.0.0")
-        coEvery { releaseService.releaseNotes(any()) } returns listOf(
-            release("v2.3.0"),
-            release("v2.2.0"),
-            release("v2.1.0"),
-            oldest,
-        )
+    fun `When installed version is older than all fetched releases expect the newest one`() = runTest {
+        val releases = listOf(release("v2.3.0"), release("v2.2.0"), release("v2.1.0"))
+        coEvery { releaseService.releaseNotes(any()) } returns releases
 
         val result = getApplicationRelease.await(stableArguments("v1.0.0"))
 
-        result shouldBe GetApplicationRelease.Result.NewUpdate(listOf(oldest).getLatest()!!)
+        result shouldBe GetApplicationRelease.Result.NewUpdate(releases.getLatest()!!)
     }
 
     @Test
@@ -230,12 +225,11 @@ class GetApplicationReleaseTest {
     }
 
     @Test
-    fun `When smaller pre-release or unparseable tag expect them skipped`() = runTest {
+    fun `When higher pre-release or unparseable tag expect them skipped`() = runTest {
         val next = release("v1.2.0")
         coEvery { releaseService.releaseNotes(any()) } returns listOf(
-            release("v1.3.0"),
+            release("v1.3.0", preRelease = true),
             next,
-            release("v1.1.0", preRelease = true),
             release("nightly"),
             release("v1.x.0"),
         )
@@ -260,25 +254,6 @@ class GetApplicationReleaseTest {
         coEvery { releaseService.releaseNotes(any()) } returns listOf(release("v1.0"))
 
         val result = getApplicationRelease.await(stableArguments("v1.0.1"))
-
-        result shouldBe GetApplicationRelease.Result.NoNewUpdate
-    }
-
-    @Test
-    fun `When peeking expect all newer versions combined`() = runTest {
-        val newer = listOf(release("v1.2.0"), release("v1.1.0"))
-        coEvery { releaseService.releaseNotes(any()) } returns newer + release("v1.0.0")
-
-        val result = getApplicationRelease.await(stableArguments("v1.0.0", peek = true))
-
-        result shouldBe GetApplicationRelease.Result.NewUpdate(newer.getLatest()!!)
-    }
-
-    @Test
-    fun `When peeking finds nothing newer expect no new update`() = runTest {
-        coEvery { releaseService.releaseNotes(any()) } returns listOf(release("v1.0.0"))
-
-        val result = getApplicationRelease.await(stableArguments("v1.0.0", peek = true))
 
         result shouldBe GetApplicationRelease.Result.NoNewUpdate
     }
@@ -364,23 +339,6 @@ class GetApplicationReleaseTest {
 
         result shouldBe GetApplicationRelease.Result.NewUpdate(
             listOf(release("v1.14.0"), release("v1.13.5"), release("v1.13.4")).getLatest()!!,
-        )
-    }
-
-    @Test
-    fun `When peeking at releases published out of order expect version order`() = runTest {
-        coEvery { releaseService.releaseNotes(any()) } returns listOf(
-            release("r1100"),
-            release("r1200"),
-            release("r900"),
-        )
-
-        val result = getApplicationRelease.await(
-            previewArguments(commitCount = 1000).copy(forceCheck = true, peek = true),
-        )
-
-        result shouldBe GetApplicationRelease.Result.NewUpdate(
-            listOf(release("r1200"), release("r1100")).getLatest()!!,
         )
     }
 

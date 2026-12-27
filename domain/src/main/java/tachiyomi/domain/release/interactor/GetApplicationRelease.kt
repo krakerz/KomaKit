@@ -11,11 +11,8 @@ class GetApplicationRelease(
      * Checks for a release newer than the installed version.
      *
      * An update is available when any release is newer than the installed version. The returned
-     * release is the smallest version above the installed one, so the app updates one version at a
-     * time. Only the first page of releases (30) is fetched: if the installed version is older than
-     * all of them, the oldest release in that page is returned.
-     *
-     * With [Arguments.peek], all newer releases are returned combined.
+     * release is always the highest version, so the app skips the versions in between. Its notes
+     * hold the notes of every newer release, newest first.
      */
     // KMK <--
     suspend fun await(arguments: Arguments): Result {
@@ -30,14 +27,8 @@ class GetApplicationRelease(
                     ?.takeIf { compareReleaseVersions(it, currentVersion) > 0 }
                     ?.let { release to it }
             }
-        if (newerReleases.isEmpty()) return Result.NoNewUpdate
-        if (arguments.peek) {
-            // "What's coming" lists every upcoming release, not only the next one
-            return Result.NewUpdate(newerReleases.sortedByVersionDescending().getLatest()!!)
-        }
-
-        val next = newerReleases.minWith { a, b -> compareReleaseVersions(a.second, b.second) }.first
-        return Result.NewUpdate(listOf(next).getLatest()!!)
+        val latest = newerReleases.sortedByVersionDescending().getLatest() ?: return Result.NoNewUpdate
+        return Result.NewUpdate(latest)
         // KMK <--
     }
 
@@ -89,13 +80,6 @@ class GetApplicationRelease(
         val repository: String,
         /** Force check for new update */
         val forceCheck: Boolean = false,
-        // KMK -->
-        /**
-         * Only peeking at upcoming releases ("What's coming"): return all newer releases combined
-         * instead of the next one
-         */
-        val peek: Boolean = false,
-        // KMK <--
     )
 
     sealed interface Result {

@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.1] — 2026-12-27
+
+### Changed
+- App updates go straight to the newest version instead of one version at a time, and show the notes of every version in between
+
+### Fixed
+- App and plugin update checks only look at their own releases, so a desktop or plugin release can no longer hide an app update
+- Desktop: the Windows download includes the GTK libraries it needs to start (desktop 0.1.1)
+
 ## [0.7.0] — 2026-12-27
 
 ### Added

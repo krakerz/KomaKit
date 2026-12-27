@@ -82,10 +82,10 @@ class PluginUpdateChecker(
                     .parseAs<GithubRelease>()
             } else {
                 network.client
-                    .newCall(GET("https://api.github.com/repos/${known.repository}/releases?per_page=20"))
+                    .newCall(GET("https://api.github.com/repos/${known.repository}/releases?per_page=100"))
                     .awaitSuccess()
                     .parseAs<List<GithubRelease>>()
-                    .firstOrNull { !it.draft && !it.preRelease && it.version.startsWith(known.tagPrefix) }
+                    .let { pickRelease(it, known) }
                     ?: return null
             }
         }
@@ -128,6 +128,12 @@ fun parseTagVersionCode(tag: String, tagPrefix: String = ""): Long? {
 
 fun pickAsset(assets: List<GitHubAsset>, pattern: Regex): GitHubAsset? =
     assets.firstOrNull { pattern.matches(it.name) }
+
+/** The highest published version of [known] in [releases], ignoring the app's and other plugins' releases. */
+fun pickRelease(releases: List<GithubRelease>, known: KnownPluginRelease): GithubRelease? =
+    releases
+        .filter { !it.draft && !it.preRelease && parseTagVersionCode(it.version, known.tagPrefix) != null }
+        .maxByOrNull { parseTagVersionCode(it.version, known.tagPrefix)!! }
 
 /** The update [release] offers over the installed [installed] plugin, or null. */
 fun pickUpdate(release: GithubRelease, known: KnownPluginRelease, installed: PluginOrigin): PluginUpdate? {

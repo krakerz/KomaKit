@@ -41,10 +41,6 @@ class AppUpdateChecker(
                     versionName = BuildConfig.VERSION_NAME,
                     repository = getGithubRepo(peekIntoPreview),
                     forceCheck = forceCheck,
-                    // KMK -->
-                    // "What's coming" lists all upcoming changes, real updates go one version at a time
-                    peek = peekIntoPreview,
-                    // KMK <--
                 ),
             )
 

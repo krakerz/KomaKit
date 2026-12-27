@@ -91,7 +91,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
 
   release:
     needs: build

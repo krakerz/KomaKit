@@ -18,10 +18,10 @@ class ReleaseServiceImpl(
     override suspend fun latest(arguments: GetApplicationRelease.Arguments): Release? {
         val release = with(json) {
             networkService.client
-                .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases?per_page=15"))
+                .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases?per_page=100"))
                 .awaitSuccess()
                 .parseAs<List<GithubRelease>>()
-                .firstOrNull { !it.draft && !it.preRelease && !it.version.startsWith(PLUGIN_TAG_PREFIX) }
+                .firstOrNull { !it.draft && !it.preRelease && AppTagRegex.matches(it.version) }
         } ?: return null
 
         val downloadLink = getDownloadLink(release = release, isFoss = arguments.isFoss) ?: return null
@@ -40,10 +40,10 @@ class ReleaseServiceImpl(
     override suspend fun releaseNotes(arguments: GetApplicationRelease.Arguments): List<Release> {
         return with(json) {
             networkService.client
-                .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases"))
+                .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases?per_page=100"))
                 .awaitSuccess()
                 .parseAs<List<GithubRelease>>()
-                .filterNot { it.version.startsWith(PLUGIN_TAG_PREFIX) }
+                .filter { AppTagRegex.matches(it.version) }
                 .mapNotNull { release ->
                     val downloadLink = getDownloadLink(release = release, isFoss = arguments.isFoss) ?: return@mapNotNull null
 
@@ -89,7 +89,12 @@ class ReleaseServiceImpl(
 
     companion object {
         private const val FOSS = "foss"
-        private const val PLUGIN_TAG_PREFIX = "plugin-"
+
+        /**
+         * Tags of the Android app, "v0.7.0" (preview builds: "r1234"). The repo also holds releases of
+         * the desktop app ("desktop-v0.1.0") and of plugins ("plugin-mal-v0.1.0").
+         */
+        private val AppTagRegex = Regex("^(v\\d+(\\.\\d+)*|r\\d+)$")
         private val BUILD_TYPES = listOf(FOSS, "arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
         /**

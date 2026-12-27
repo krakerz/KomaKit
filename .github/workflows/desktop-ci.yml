@@ -9,7 +9,12 @@ on:
       - 'scripts/build-desktop.sh'
       - 'gradle/**'
       - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - 'source-api/**' # desktop-core compiles its commonMain
+      - 'plugin-api'
       - '.github/workflows/desktop-ci.yml'
+      - '.github/workflows/desktop-build.yml'
   pull_request:
     branches: [ main ]
     paths:
@@ -18,264 +23,101 @@ on:
       - 'scripts/build-desktop.sh'
       - 'gradle/**'
       - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - 'source-api/**' # desktop-core compiles its commonMain
+      - 'plugin-api'
       - '.github/workflows/desktop-ci.yml'
+      - '.github/workflows/desktop-build.yml'
   workflow_dispatch:
 
 concurrency:
-  group: desktop-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Event in the group: a manual run on main must not replace a waiting release run.
+  group: desktop-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Never on main: a second push must not cancel a release halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  desktop-linux:
-    name: Desktop (Linux x86_64)
-    # Pinned image, 2026-12-21; ships GTK 4.14 + Libadwaita 1.5 matching Cargo.toml.
+  # Looks for a successful PR run of this workflow from this repo that built
+  # exactly this tree. Found → release reuses its bundles; not found → build below.
+  find-build:
+    name: Find PR build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Pinned image, 2026-12-11; check GitHub's runner-images list when it is retired.
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      run-id: ${{ steps.lookup.outputs.run-id }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          submodules: true # plugin-api
-
-      - name: Set up JDK
-        uses: actions/setup-java@v5
-        with:
-          java-version: '25'
-          distribution: temurin
-
-      - name: Restore Gradle
-        id: gradle
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
-          restore-keys: gradle-${{ runner.os }}-
-
-      - name: Install GTK4 and Libadwaita dev packages
+      - uses: actions/checkout@v7
+      - id: tree
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev \
-            libadwaita-1-dev \
-            pkg-config
-
-      - name: Set up Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop-gtk
-          shared-key: desktop-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Allow Chromium user-namespace sandbox
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - id: lookup
+        name: Find a reusable PR build
+        continue-on-error: true # any API trouble → fall back to building
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.tree.outputs.tree }}
+          NEEDED: desktop-linux desktop-windows # space-separated artifact prefixes the release needs
         run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          which chromium chromium-browser google-chrome-stable google-chrome || true
+          repo="repos/$GITHUB_REPOSITORY"
+          first="${NEEDED%% *}"
+          # Same-repo runs only: a fork PR's run lives in this repo but runs the
+          # fork's workflow file, so it could upload any artifact name.
+          runs=$(gh api "$repo/actions/artifacts?name=$first-$TREE&per_page=100" --jq \
+            '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id] | unique | reverse | .[]')
+          for id in $runs; do
+            ok=$(gh api "$repo/actions/runs/$id" --jq \
+              '.event == "pull_request" and .conclusion == "success" and (.path | startswith(".github/workflows/desktop-ci.yml")) and .head_repository.full_name == .repository.full_name')
+            [ "$ok" = true ] || continue
+            have=$(gh api "$repo/actions/runs/$id/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false) | .name]')
+            complete=true
+            for n in $NEEDED; do
+              jq -e --arg n "$n-$TREE" 'any(.[]; . == $n)' <<<"$have" >/dev/null || complete=false
+            done
+            if [ "$complete" = true ]; then
+              echo "::notice::Reusing build from run $id ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id), tree $TREE"
+              echo "run-id=$id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::notice::No reusable PR build for tree $TREE; building"
 
-      - name: Test and stage JVM sidecar
-        run: ./gradlew :desktop-core:test :desktop-core:installDist
-
-      - name: Format, lint, test, and build desktop-gtk
-        working-directory: desktop-gtk
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -q -- -D warnings
-          cargo test
-          cargo build --release
-
-      - name: Stage desktop bundle
-        run: |
-          rm -rf dist && mkdir -p dist/komakit-desktop
-          cp desktop-gtk/target/release/komakit-gtk dist/komakit-desktop/
-          cp -r desktop-core/build/install/desktop-core dist/komakit-desktop/desktop-core-sidecar
-          "$JAVA_HOME/bin/jlink" \
-            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
-            --add-modules java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs \
-            --output dist/komakit-desktop/desktop-core-sidecar/jre
-          du -sh dist/komakit-desktop/desktop-core-sidecar/jre
-
-      - name: Smoke-test bundled sidecar (ping)
-        run: |
-          set -euo pipefail
-          jre="$PWD/dist/komakit-desktop/desktop-core-sidecar/jre"
-          sidecar="$PWD/dist/komakit-desktop/desktop-core-sidecar/bin/desktop-core"
-          env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
-            "$jre/bin/java" -version
-          out="$(printf '{"id":1,"method":"ping","params":{}}\n' | \
-            env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
-            "$sidecar" sidecar)"
-          echo "$out"
-          printf '%s\n' "$out" | grep -q '"ok":true'
-          printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
-
-      - name: Package early preview tarball
-        run: |
-          tar -C dist -czf komakit-desktop-linux-x86_64.tar.gz komakit-desktop
-          ls -lh komakit-desktop-linux-x86_64.tar.gz
-
-      - name: Upload desktop artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: komakit-desktop-linux-x86_64
-          path: komakit-desktop-linux-x86_64.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Save Gradle cache
-        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ steps.gradle.outputs.cache-primary-key }}
-
-  desktop-windows:
-    name: Desktop (Windows x86_64)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          submodules: true # plugin-api
-
-      - name: Set up JDK
-        uses: actions/setup-java@v5
-        with:
-          java-version: '25'
-          distribution: temurin
-
-      - name: Restore Gradle
-        id: gradle
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
-          restore-keys: gradle-${{ runner.os }}-
-
-      - name: Test and stage JVM sidecar
-        shell: pwsh
-        run: .\gradlew.bat :desktop-core:test :desktop-core:installDist
-
-      - name: Set up MSYS2 (UCRT64)
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          cache: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-rust
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-ntldd
-
-      - name: Point cargo's home at the cache
-        shell: pwsh
-        run: '"CARGO_HOME=$env:RUNNER_TEMP\cargo-home" >> $env:GITHUB_ENV'
-
-      # Cargo rebuilds everything when any line of `rustc -vV` changes, but
-      # rust-cache keys on version and commit only, and MSYS2 updates LLVM under
-      # the same Rust: the outdated cache then stays an exact hit and is never
-      # replaced. RUST* variables are part of rust-cache's key.
-      - name: Put the full toolchain version in the cache key
-        shell: msys2 {0}
-        run: echo "RUST_CACHE_TOOLCHAIN=$(rustc -vV | tr '\n' ' ')" >> "$GITHUB_ENV"
-
-      - name: Set up Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop-gtk
-          shared-key: desktop-windows
-          cmd-format: msys2 -c "{0}"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build desktop-gtk
-        shell: msys2 {0}
-        working-directory: desktop-gtk
-        run: |
-          cargo test
-          cargo build --release
-
-      - name: Bundle runtime DLLs and sidecar
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          out="dist/komakit-desktop"
-          rm -rf dist && mkdir -p "$out/share/glib-2.0" "$out/share/icons"
-          cp desktop-gtk/target/release/komakit-gtk.exe "$out/"
-          cp -r desktop-core/build/install/desktop-core "$out/desktop-core-sidecar"
-          # Collect UCRT64 runtime DLLs needed by komakit-gtk.exe.
-          ntldd -R "$out/komakit-gtk.exe" \
-            | awk '/=>/ {print $3}' \
-            | grep -i '^/ucrt64/bin/' \
-            | sort -u \
-            | while read -r dll; do cp -u "$dll" "$out/"; done || true
-          cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
-          cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
-
-      - name: Bundle minimal Java 25 runtime (jlink)
-        shell: pwsh
-        run: |
-          & "$env:JAVA_HOME\bin\jlink.exe" `
-            --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
-            --add-modules "java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs" `
-            --output "dist/komakit-desktop/desktop-core-sidecar/jre"
-          if ($LASTEXITCODE -ne 0) { throw "jlink failed with exit code $LASTEXITCODE" }
-
-      - name: Smoke-test bundled sidecar (ping)
-        shell: pwsh
-        run: |
-          $env:JAVA_HOME = ""
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          Push-Location "dist/komakit-desktop/desktop-core-sidecar"
-          try {
-            $out = '{"id":1,"method":"ping","params":{}}' | & .\jre\bin\java.exe '@bin\desktop-core.args' sidecar
-            $exit = $LASTEXITCODE
-          } finally {
-            Pop-Location
-          }
-          Write-Output $out
-          if ($exit -ne 0) { throw "Sidecar ping exited with code $exit" }
-          if (-not ($out -match '"ok"\s*:\s*true')) { throw "Sidecar ping missing ok:true: $out" }
-          if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Sidecar ping missing javaVersion 25.x: $out" }
-
-      - name: Archive Windows preview zip
-        shell: pwsh
-        run: |
-          Compress-Archive -Path dist/komakit-desktop -DestinationPath komakit-desktop-windows-x86_64.zip -Force
-          Get-Item komakit-desktop-windows-x86_64.zip | Select-Object Name, Length
-
-      - name: Upload desktop artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: komakit-desktop-windows-x86_64
-          path: komakit-desktop-windows-x86_64.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Save Gradle cache
-        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ steps.gradle.outputs.cache-primary-key }}
+  # PRs, manual runs, and main when no PR build matches. find-build is skipped on
+  # the first two, hence !cancelled().
+  build:
+    name: Build
+    needs: find-build
+    if: >-
+      ${{ !cancelled() &&
+          (github.event_name != 'push' ||
+           (needs.find-build.result == 'success' && needs.find-build.outputs.run-id == '')) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      save-cache: ${{ github.ref == 'refs/heads/main' }}
 
   release:
     name: Draft Desktop release
-    needs: [desktop-linux, desktop-windows]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [find-build, build]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          needs.find-build.result == 'success' &&
+          (needs.build.result == 'success' ||
+           (needs.build.result == 'skipped' && needs.find-build.outputs.run-id != '')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read # artifacts of the PR's run
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -300,19 +142,43 @@ jobs:
             echo "released=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download Linux artifact
-        if: steps.gate.outputs.released == 'false'
+      - name: Download the PR's Linux build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id != ''
         uses: actions/download-artifact@v8
         with:
-          name: komakit-desktop-linux-x86_64
+          name: desktop-linux-${{ needs.find-build.outputs.tree }}
+          path: release
+          run-id: ${{ needs.find-build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download the PR's Windows build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-windows-${{ needs.find-build.outputs.tree }}
+          path: release
+          run-id: ${{ needs.find-build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download this run's Linux build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-linux-${{ needs.find-build.outputs.tree }}
           path: release
 
-      - name: Download Windows artifact
-        if: steps.gate.outputs.released == 'false'
+      - name: Download this run's Windows build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id == ''
         uses: actions/download-artifact@v8
         with:
-          name: komakit-desktop-windows-x86_64
+          name: desktop-windows-${{ needs.find-build.outputs.tree }}
           path: release
+
+      - name: Check both bundles are there
+        if: steps.gate.outputs.released == 'false'
+        run: |
+          test -f release/komakit-desktop-linux-x86_64.tar.gz
+          test -f release/komakit-desktop-windows-x86_64.zip
 
       - name: Write release notes
         if: steps.gate.outputs.released == 'false'
@@ -339,3 +205,18 @@ jobs:
           files: |
             release/komakit-desktop-linux-x86_64.tar.gz
             release/komakit-desktop-windows-x86_64.zip
+
+  # PRs only restore main's caches. When main reused a PR build it compiled
+  # nothing, so refresh them here, but only on an OS whose Gradle or Rust key is
+  # missing. Not needed by release.
+  warm-cache:
+    name: Warm cache
+    needs: [find-build, release]
+    if: ${{ !cancelled() && needs.find-build.outputs.run-id != '' && needs.release.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      save-cache: true
+      upload: false
+      skip-if-cached: true
