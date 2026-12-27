@@ -1,7 +1,14 @@
 //! KomaKit Desktop — native Rust GTK4/Libadwaita frontend over a crash-isolated JVM sidecar.
 
+// Without this, Windows opens a terminal next to the app. Debug builds keep it for their log.
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod app;
 mod cache;
+mod logging;
 mod model;
 mod repos;
 mod sidecar;
@@ -37,14 +44,36 @@ const SIDEBAR_COLLAPSE_WIDTH: f64 = 700.0;
 /// Up to this window width the list and the details/reader pane don't fit side by side.
 const SINGLE_PANE_WIDTH: f64 = 1060.0;
 
+/// Draws in software on Windows, unless the user chose a renderer. GTK 4.24 ends up there anyway:
+/// OpenGL and Vulkan need Direct Composition, which it leaves off. But it starts Vulkan first,
+/// and that crashes on some PCs (Intel UHD + NVIDIA laptop, desktop 0.1.1).
+#[cfg(windows)]
+fn skip_gpu_renderers() {
+    let settings = [("GSK_RENDERER", "cairo"), ("GDK_DISABLE", "vulkan")];
+    if settings
+        .iter()
+        .any(|(name, _)| std::env::var_os(name).is_some())
+    {
+        return;
+    }
+    for (name, value) in settings {
+        // SAFETY: called first thing in main, while single-threaded.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 fn main() -> gtk4::glib::ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    #[cfg(windows)]
+    skip_gpu_renderers();
+
+    logging::init(&default_home_dir());
+    logging::crash_if_asked();
 
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
-    app.run()
+    let code = app.run();
+    tracing::info!("KomaKit closed");
+    code
 }
 
 fn load_css() {
@@ -374,6 +403,8 @@ fn build_ui(app: &adw::Application) {
     resume_downloads(&ctx);
 
     window.present();
+    let renderer = window.renderer().map(|renderer| renderer.type_().name());
+    tracing::info!("renderer: {}", renderer.unwrap_or("none"));
     if let Some(recovery) = recovery {
         // No timeout: a notice about lost data must not vanish unseen.
         let toast = adw::Toast::builder()

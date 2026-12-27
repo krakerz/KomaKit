@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -113,9 +113,16 @@ struct SidecarProcess {
     pending: Arc<Mutex<PendingMap>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     dead: AtomicBool,
+    exit_logged: AtomicBool,
+}
+
+/// The JVM prints this warning at every start.
+fn is_stderr_noise(line: &str) -> bool {
+    line.contains("Options -Xverify:none")
 }
 
 /// Returns `<sidecar_home>/jre` when a bundled Java runtime sits beside `bin/desktop-core[.args]`.
+#[cfg(any(not(windows), test))]
 fn bundled_jre_home(start_file: &Path) -> Option<PathBuf> {
     let home = std::path::absolute(start_file)
         .ok()?
@@ -146,6 +153,7 @@ impl SidecarProcess {
             cmd.env("JAVA_HOME", "/usr/lib/jvm/java-25-openjdk");
         }
 
+        tracing::info!("starting the sidecar {}", bin_path.display());
         Self::spawn_command(cmd).with_context(|| {
             format!(
                 "starting the sidecar {} (needs Java 25 or newer)",
@@ -186,11 +194,18 @@ impl SidecarProcess {
                                         );
                                     }
                                 } else {
-                                    tracing::warn!("sidecar reply missing id: {line}");
+                                    // Replies can hold settings or logins, so only their size is logged.
+                                    tracing::warn!(
+                                        "sidecar reply missing id ({} bytes)",
+                                        line.len()
+                                    );
                                 }
                             }
                             Err(err) => {
-                                tracing::warn!("invalid JSON from sidecar: {err}: {line}");
+                                tracing::warn!(
+                                    "invalid JSON from sidecar ({} bytes): {err}",
+                                    line.len()
+                                );
                             }
                         },
                         Err(err) => {
@@ -221,6 +236,9 @@ impl SidecarProcess {
                     // `lines()` ends at the first one that isn't UTF-8, and then a full pipe blocks the sidecar.
                     for line in reader.split(b'\n').map_while(Result::ok) {
                         let line = String::from_utf8_lossy(&line).trim_end().to_owned();
+                        if !is_stderr_noise(&line) {
+                            tracing::info!(target: "sidecar", "{line}");
+                        }
                         let mut guard = tail.lock().expect("stderr tail lock poisoned");
                         if guard.len() >= STDERR_RING_LIMIT {
                             guard.pop_front();
@@ -238,6 +256,7 @@ impl SidecarProcess {
             pending,
             stderr_tail,
             dead: AtomicBool::new(false),
+            exit_logged: AtomicBool::new(false),
         })
     }
 
@@ -245,18 +264,25 @@ impl SidecarProcess {
         if self.dead.load(Ordering::Acquire) {
             return true;
         }
-        let exited = self
+        let status = self
             .child
             .lock()
             .expect("sidecar child lock poisoned")
             .try_wait()
             .ok()
-            .flatten()
-            .is_some();
-        if exited {
+            .flatten();
+        if let Some(status) = status {
             self.dead.store(true, Ordering::Release);
+            self.log_exit("exited", status);
         }
-        exited
+        status.is_some()
+    }
+
+    /// Several places can notice the exit first; only that one logs it.
+    fn log_exit(&self, how: &str, status: ExitStatus) {
+        if !self.exit_logged.swap(true, Ordering::AcqRel) {
+            tracing::info!("sidecar {how} ({status})");
+        }
     }
 
     fn stderr_summary(&self) -> String {
@@ -264,7 +290,7 @@ impl SidecarProcess {
         let lines: Vec<&str> = guard
             .iter()
             .map(String::as_str)
-            .filter(|l| !l.contains("Options -Xverify:none"))
+            .filter(|l| !is_stderr_noise(l))
             .rev()
             .take(6)
             .collect();
@@ -331,6 +357,9 @@ impl SidecarProcess {
                     .try_wait()
                     .ok()
                     .flatten();
+                if let Some(status) = status {
+                    self.log_exit("exited", status);
+                }
                 let tail = self.stderr_summary();
                 bail!("JVM sidecar exited unexpectedly ({status:?}) during {method}. {tail}");
             }
@@ -386,6 +415,10 @@ impl SidecarProcess {
     fn kill(&self) {
         self.dead.store(true, Ordering::Release);
         let mut child = self.child.lock().expect("sidecar child lock poisoned");
+        let how = match child.try_wait() {
+            Ok(Some(_)) => "exited",
+            _ => "stopped by KomaKit",
+        };
         // Ends the sidecar's browser as well; on Unix a watchdog process does that.
         #[cfg(windows)]
         {
@@ -396,7 +429,11 @@ impl SidecarProcess {
                 .output();
         }
         let _ = child.kill();
-        let _ = child.wait();
+        let status = child.wait();
+        drop(child);
+        if let Ok(status) = status {
+            self.log_exit(how, status);
+        }
     }
 }
 

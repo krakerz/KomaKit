@@ -1,0 +1,3 @@
+// The icon Explorer and the taskbar show for komakit-gtk.exe (build.rs).
+// komakit.ico is .github/readme-images/app-icon.svg in 16 to 256 px.
+1 ICON "komakit.ico"
