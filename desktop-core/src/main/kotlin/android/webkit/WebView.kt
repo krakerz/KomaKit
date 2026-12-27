@@ -7,28 +7,67 @@ import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.ViewGroup
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import org.chromium.support_lib_glue.OriginMatchedHeader
+import org.chromium.support_lib_glue.SupportLibReflectionUtil
+import org.chromium.support_lib_glue.WebViewProfiles
+import rie_zel.komakit.desktop.browser.PageEventScript
 import rie_zel.komakit.desktop.browser.PageInterface
+import rie_zel.komakit.desktop.browser.PageMessageListener
 import rie_zel.komakit.desktop.browser.PageRequest
 import rie_zel.komakit.desktop.browser.PageResponse
 import rie_zel.komakit.desktop.browser.PageSettings
+import rie_zel.komakit.desktop.browser.TouchPoint
 import rie_zel.komakit.desktop.browser.WebViewPage
 import rie_zel.komakit.desktop.browser.WebViewPageListener
 import rie_zel.komakit.desktop.browser.WebViewPages
 import rie_zel.komakit.desktop.browser.interfaceMethods
 import rie_zel.komakit.desktop.browser.invokeInterface
+import java.lang.reflect.InvocationHandler
 import java.net.URLDecoder
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A page in the invisible browser. Callbacks arrive on the main looper, except `shouldInterceptRequest` and
  * JavaScript interface methods, which have threads of their own.
  */
 open class WebView(context: Context) : ViewGroup(context) {
+    internal data class EventScriptRecord(
+        val id: Long,
+        val script: String,
+        val allowedOriginRules: List<String>,
+        val event: Int,
+        val worldName: String,
+    )
+
+    internal data class MessageListenerRecord(
+        val id: Long,
+        val jsObjectName: String,
+        val allowedOriginRules: List<String>,
+        val listener: InvocationHandler,
+        val worldName: String,
+    )
+
     internal val javascriptInterfaces: MutableMap<String, Any> = Collections.synchronizedMap(LinkedHashMap())
+    private val supportIds = AtomicLong(1)
+    private val nextWorldId = AtomicInteger(1)
+    private val worldIds = ConcurrentHashMap<String, Int>()
+    private val eventScripts: MutableList<EventScriptRecord> = Collections.synchronizedList(mutableListOf())
+    private val messageListeners: MutableList<MessageListenerRecord> = Collections.synchronizedList(mutableListOf())
+
+    @Volatile
+    internal var audioMuted: Boolean = false
+
+    @Volatile
+    internal var profileName: String = WebViewProfiles.DEFAULT_PROFILE
+
     private val main = Handler(Looper.getMainLooper())
     private val pageLock = Any()
     private var page: WebViewPage? = null
@@ -59,6 +98,47 @@ open class WebView(context: Context) : ViewGroup(context) {
     /** The page sees it from the next load on. */
     open fun addJavascriptInterface(obj: Any, name: String) {
         javascriptInterfaces[name] = obj
+    }
+
+    internal fun getJavaScriptWorldId(worldName: String): Int =
+        if (worldName.isEmpty()) 0 else worldIds.computeIfAbsent(worldName) { nextWorldId.getAndIncrement() }
+
+    internal fun addEventScript(
+        script: String,
+        allowedOriginRules: Array<String>,
+        event: Int,
+        worldName: String,
+    ): Long {
+        val id = supportIds.getAndIncrement()
+        eventScripts.add(EventScriptRecord(id, script, allowedOriginRules.toList(), event, worldName))
+        return id
+    }
+
+    internal fun removeEventScript(id: Long) {
+        synchronized(eventScripts) {
+            eventScripts.removeAll { it.id == id }
+        }
+    }
+
+    internal fun addWebMessageListener(
+        jsObjectName: String,
+        allowedOriginRules: Array<String>,
+        listener: InvocationHandler,
+        worldName: String,
+    ) {
+        val id = supportIds.getAndIncrement()
+        synchronized(messageListeners) {
+            messageListeners.removeAll { it.jsObjectName == jsObjectName && it.worldName == worldName }
+            messageListeners.add(
+                MessageListenerRecord(id, jsObjectName, allowedOriginRules.toList(), listener, worldName),
+            )
+        }
+    }
+
+    internal fun removeWebMessageListener(jsObjectName: String) {
+        synchronized(messageListeners) {
+            messageListeners.removeAll { it.jsObjectName == jsObjectName }
+        }
     }
 
     open fun setBackgroundColor(color: Int) {}
@@ -101,6 +181,31 @@ open class WebView(context: Context) : ViewGroup(context) {
         }
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val type = when (event.getActionMasked()) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> "touchStart"
+            MotionEvent.ACTION_MOVE -> "touchMove"
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> "touchEnd"
+            MotionEvent.ACTION_CANCEL -> "touchCancel"
+            else -> return false
+        }
+        val points = if (type == "touchEnd" || type == "touchCancel") {
+            emptyList()
+        } else {
+            List(event.getPointerCount()) { i ->
+                TouchPoint(
+                    x = event.getX(i),
+                    y = event.getY(i),
+                    id = event.getPointerId(i),
+                    pressure = event.getPressure(i),
+                )
+            }
+        }
+        val target = openPage() ?: return false
+        target.dispatchTouchEvent(type, points, getWidth(), getHeight())
+        return true
+    }
+
     open fun stopLoading() {
         synchronized(pageLock) { page }?.stopLoading()
     }
@@ -127,12 +232,19 @@ open class WebView(context: Context) : ViewGroup(context) {
 
     private fun pageSettings() = PageSettings(
         userAgent = settings.customUserAgent,
+        userAgentMetadata = settings.userAgentMetadataSnapshot(),
         javaScript = settings.javaScriptEnabled,
         blockImages = settings.blockNetworkImage,
         interfaces = synchronized(javascriptInterfaces) {
             javascriptInterfaces.map { (name, target) ->
                 PageInterface(name, interfaceMethods(target).mapTo(LinkedHashSet()) { it.name })
             }
+        },
+        messageListeners = synchronized(messageListeners) {
+            messageListeners.map { PageMessageListener(it.id, it.jsObjectName, it.allowedOriginRules, it.worldName) }
+        },
+        eventScripts = synchronized(eventScripts) {
+            eventScripts.map { PageEventScript(it.id, it.script, it.allowedOriginRules, it.event, it.worldName) }
         },
     )
 
@@ -192,6 +304,35 @@ open class WebView(context: Context) : ViewGroup(context) {
             check(!destroyed) { "The WebView is destroyed" }
             val target = javascriptInterfaces[name] ?: throw NoSuchElementException("No interface $name")
             return invokeInterface(target, method, args)
+        }
+
+        override fun originHeaders(): List<OriginMatchedHeader> = WebViewProfiles.headersFor(profileName)
+
+        override fun onWebMessage(
+            listenerId: Long,
+            data: String?,
+            arrayBuffer: ByteArray?,
+            sourceOrigin: String,
+            isMainFrame: Boolean,
+            reply: (script: String, onComplete: (result: String?, error: String?) -> Unit) -> Unit,
+        ) {
+            val record = synchronized(messageListeners) { messageListeners.firstOrNull { it.id == listenerId } }
+                ?: return
+            val originUri = Uri.parse(sourceOrigin.ifEmpty { "null" })
+            val replyProxy = SupportLibReflectionUtil.createJsReplyProxy(::deliver, reply)
+            deliver {
+                runCatching {
+                    SupportLibReflectionUtil.invokeOnPostMessage(
+                        record.listener,
+                        this@WebView,
+                        data,
+                        arrayBuffer,
+                        originUri,
+                        isMainFrame,
+                        replyProxy,
+                    )
+                }.onFailure { System.err.println("WebView: onPostMessage failed: $it") }
+            }
         }
     }
 

@@ -3,9 +3,12 @@
 //! Layout is a vertical stack without spacing, so page positions are the running sum of the slot
 //! heights (`tops`, one entry per page plus the total height).
 
-use crate::app::{DecodedImage, apply_decoded_image, decode_image_scaled, spawn_image_job};
+use crate::app::{
+    DecodedImage, apply_decoded_image, decode_image_scaled_with_render, spawn_image_job,
+};
 use crate::model::{PageItem, ReaderScale};
 use crate::sidecar::CancelToken;
+use crate::ui::plugin_overlay::ReaderPluginCoordinator;
 use crate::ui::reader::PageSource;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -165,6 +168,7 @@ struct Slot {
     /// Sizes the slot; the picture is an overlay so that its texture never affects layout.
     frame: gtk4::Box,
     picture: gtk4::Picture,
+    canvas: gtk4::DrawingArea,
     size: (i32, i32),
     source_size: Option<(u32, u32)>,
     load: Load,
@@ -174,6 +178,7 @@ struct Slot {
 pub(super) struct Strip {
     scroll: gtk4::ScrolledWindow,
     source: PageSource,
+    plugins: Rc<ReaderPluginCoordinator>,
     scale: ReaderScale,
     target: Cell<(i32, i32)>,
     slots: RefCell<Vec<Slot>>,
@@ -200,6 +205,7 @@ impl Strip {
         scroll: &gtk4::ScrolledWindow,
         container: &gtk4::Box,
         source: PageSource,
+        plugins: Rc<ReaderPluginCoordinator>,
         pages: Vec<PageItem>,
         opening: Opening,
         on_page: impl Fn(usize) + 'static,
@@ -213,20 +219,38 @@ impl Strip {
         let last = pages.len().saturating_sub(1);
         let slots = pages
             .into_iter()
-            .map(|page| {
+            .enumerate()
+            .map(|(page_idx, page)| {
                 let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
                 frame.set_size_request(estimate.0, estimate.1);
                 let picture = gtk4::Picture::new();
                 picture.set_content_fit(gtk4::ContentFit::Fill);
+                let canvas = gtk4::DrawingArea::new();
+                canvas.set_hexpand(true);
+                canvas.set_vexpand(true);
+                let plugins_draw = Rc::clone(&plugins);
+                canvas.set_draw_func(move |area, cr, w, h| {
+                    plugins_draw.draw_page_overlay(area, cr, w, h, page_idx, false, true);
+                });
+                let click = gtk4::GestureClick::builder().button(1).build();
+                let plugins_click = Rc::clone(&plugins);
+                click.connect_pressed(move |g, n_press, x, y| {
+                    if n_press == 1 && plugins_click.handle_canvas_click(page_idx, x, y) {
+                        g.set_state(gtk4::EventSequenceState::Claimed);
+                    }
+                });
+                canvas.add_controller(click);
                 let overlay = gtk4::Overlay::new();
                 overlay.set_halign(gtk4::Align::Center);
                 overlay.set_child(Some(&frame));
                 overlay.add_overlay(&picture);
+                overlay.add_overlay(&canvas);
                 container.append(&overlay);
                 Slot {
                     page,
                     frame,
                     picture,
+                    canvas,
                     size: estimate,
                     source_size: None,
                     load: Load::Idle,
@@ -237,6 +261,7 @@ impl Strip {
         let strip = Rc::new(Self {
             scroll: scroll.clone(),
             source,
+            plugins,
             scale,
             target: Cell::new(target),
             slots: RefCell::new(slots),
@@ -373,12 +398,15 @@ impl Strip {
 
         let wanted = pages_within(&tops, value, view, LOAD_MARGIN);
         let kept = pages_within(&tops, value, view, RELEASE_MARGIN);
+        let ordered_wanted = load_order(&tops, wanted.clone(), value, view);
+        let mut evicted = Vec::new();
         let start: Vec<usize> = {
             let mut slots = self.slots.borrow_mut();
             for (i, slot) in slots.iter_mut().enumerate() {
                 // Whatever the load state: a page waiting to be reloaded still has its picture.
                 if !kept.contains(&i) {
                     slot.picture.set_paintable(gtk4::gdk::Paintable::NONE);
+                    evicted.push(i);
                 }
                 match &slot.load {
                     Load::Loading(token) if !kept.contains(&i) => token.cancel(),
@@ -393,12 +421,17 @@ impl Strip {
                 .iter()
                 .filter(|s| matches!(s.load, Load::Loading(_)))
                 .count();
-            load_order(&tops, wanted, value, view)
-                .into_iter()
+            ordered_wanted
+                .iter()
+                .copied()
                 .filter(|&i| matches!(slots[i].load, Load::Idle))
                 .take(MAX_IN_FLIGHT.saturating_sub(busy))
                 .collect()
         };
+        for i in evicted {
+            self.plugins.cancel_page(i);
+        }
+        self.plugins.update_visible_window(&ordered_wanted);
         for i in start {
             self.load(i);
         }
@@ -421,13 +454,14 @@ impl Strip {
 
     fn load(self: &Rc<Self>, index: usize) {
         let token = CancelToken::new();
-        let page = {
+        let (page, total_pages) = {
             let mut slots = self.slots.borrow_mut();
+            let total = slots.len();
             let Some(slot) = slots.get_mut(index) else {
                 return;
             };
             slot.load = Load::Loading(token.clone());
-            slot.page.clone()
+            (slot.page.clone(), total)
         };
         let source = self.source.clone();
         let (scale, target) = (self.scale, self.target.get());
@@ -438,15 +472,18 @@ impl Strip {
             move |token| {
                 // A panicking decoder must still report back, or the slot stays busy.
                 panic::catch_unwind(AssertUnwindSafe(|| {
-                    let path = source.local_path(&page, token)?;
-                    decode_image_scaled(&path, |w, h| {
-                        if scale == ReaderScale::Original {
-                            w
-                        } else {
-                            let shown = display_size(scale, target, (w, h)).0;
-                            shown.unsigned_abs().saturating_mul(density)
-                        }
-                    })
+                    let (raw_path, render_cfg) =
+                        source.resolved_page_path(&page, total_pages, token)?;
+                    let (decoded, width, height) =
+                        decode_image_scaled_with_render(&raw_path, render_cfg.as_ref(), |w, h| {
+                            if scale == ReaderScale::Original {
+                                w
+                            } else {
+                                let shown = display_size(scale, target, (w, h)).0;
+                                shown.unsigned_abs().saturating_mul(density)
+                            }
+                        })?;
+                    Ok((raw_path, decoded, width, height))
                 }))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("image decoder panicked")))
             },
@@ -458,18 +495,39 @@ impl Strip {
         );
     }
 
-    fn finish(self: &Rc<Self>, index: usize, result: anyhow::Result<(DecodedImage, u32, u32)>) {
+    fn finish(
+        self: &Rc<Self>,
+        index: usize,
+        result: anyhow::Result<(String, DecodedImage, u32, u32)>,
+    ) {
         match result {
-            Ok((image, width, height)) => {
-                if let Some(slot) = self.slots.borrow_mut().get_mut(index) {
-                    if slot.source_size.is_none() && width > 0 {
-                        let (sum, count) = self.aspect.get();
-                        let aspect = f64::from(height) / f64::from(width);
-                        self.aspect.set((sum + aspect, count + 1));
+            Ok((raw_path, image, width, height)) => {
+                let notify = {
+                    let mut slots = self.slots.borrow_mut();
+                    let total = slots.len();
+                    if let Some(slot) = slots.get_mut(index) {
+                        if slot.source_size.is_none() && width > 0 {
+                            let (sum, count) = self.aspect.get();
+                            let aspect = f64::from(height) / f64::from(width);
+                            self.aspect.set((sum + aspect, count + 1));
+                        }
+                        slot.source_size = Some((width, height));
+                        slot.load = Load::Loaded;
+                        apply_decoded_image(&slot.picture, image);
+                        Some((total, slot.page.image_url.clone(), slot.canvas.clone()))
+                    } else {
+                        None
                     }
-                    slot.source_size = Some((width, height));
-                    slot.load = Load::Loaded;
-                    apply_decoded_image(&slot.picture, image);
+                };
+                if let Some((total, image_url, canvas)) = notify {
+                    self.plugins.on_page_image_ready(
+                        index,
+                        &raw_path,
+                        (width, height),
+                        total,
+                        &image_url,
+                        &canvas,
+                    );
                 }
                 self.resize(Offset::Kept);
             }

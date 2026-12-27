@@ -20,6 +20,8 @@ use std::rc::Rc;
 pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     let toolbar_view = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
+    // In the collapsed layout it would add a second way back to the sidebar.
+    header.set_show_back_button(false);
     header.set_show_start_title_buttons(false);
     header.set_show_end_title_buttons(false);
     header.set_title_widget(Some(&adw::WindowTitle::new(
@@ -603,6 +605,58 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         });
     }
 
+    // Show cached details + chapters immediately while refreshing in the background.
+    if let Some((cached_manga, cached_chapters)) = ctx.cache.load_details(&initial.key()) {
+        let merged = {
+            let mut cur = current_manga.borrow().clone();
+            if cached_manga
+                .author
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            {
+                cur.author = cached_manga.author;
+            }
+            if cached_manga
+                .artist
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            {
+                cur.artist = cached_manga.artist;
+            }
+            if cached_manga
+                .description
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            {
+                cur.description = cached_manga.description;
+            }
+            if cached_manga.genre.as_deref().is_some_and(|s| !s.is_empty()) {
+                cur.genre = cached_manga.genre;
+            }
+            if cached_manga
+                .thumbnail_url
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            {
+                cur.thumbnail_url = cached_manga.thumbnail_url;
+            }
+            if cached_manga.status != 0 {
+                cur.status = cached_manga.status;
+            }
+            if cur.memo.is_none() {
+                cur.memo = cached_manga.memo;
+            }
+            cur
+        };
+        populate_meta(&merged);
+        *current_manga.borrow_mut() = merged;
+        if !cached_chapters.is_empty() {
+            read_btn.set_sensitive(true);
+            *chapters_rc.borrow_mut() = cached_chapters;
+            render_chapters();
+        }
+    }
+
     // Fetch details + chapters from JVM sidecar in background
     {
         let sidecar = ctx.sidecar_client();
@@ -640,9 +694,13 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 }
                 match ch_res {
                     Ok(chs) => {
+                        let saved_manga = m_rc.borrow().clone();
+                        ctx_done.cache.save_details(&saved_manga, &chs);
                         read_btn_c.set_sensitive(!chs.is_empty());
-                        *chs_rc.borrow_mut() = chs;
-                        render();
+                        if chs != *chs_rc.borrow() {
+                            *chs_rc.borrow_mut() = chs;
+                            render();
+                        }
                     }
                     Err(err) => {
                         let ctx_retry = ctx_done.clone();

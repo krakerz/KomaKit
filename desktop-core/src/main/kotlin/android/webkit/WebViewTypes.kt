@@ -22,6 +22,9 @@ open class WebSettings {
         private set
     private var multipleWindows: Boolean = false
 
+    @Volatile
+    private var userAgentMetadata: Map<String, Any>? = null
+
     open var javaScriptEnabled: Boolean = false
     open var domStorageEnabled: Boolean = false
     open var blockNetworkImage: Boolean = false
@@ -41,6 +44,36 @@ open class WebSettings {
     /** Null or empty restores the default. */
     open fun setUserAgentString(ua: String?) {
         customUserAgent = ua?.takeIf { it.isNotEmpty() }
+    }
+
+    internal fun getUserAgentMetadataInternal(): MutableMap<String, Any> =
+        userAgentMetadata?.let { copyMetadataMap(it) } ?: HashMap()
+
+    internal fun setUserAgentMetadataInternal(map: Map<String, Any>?) {
+        userAgentMetadata = map?.let { copyMetadataMap(it) }
+    }
+
+    internal fun userAgentMetadataSnapshot(): Map<String, Any>? = userAgentMetadata
+
+    private fun copyMetadataMap(source: Map<String, Any>): MutableMap<String, Any> {
+        val copy = HashMap<String, Any>(source.size)
+        for ((k, v) in source) {
+            copy[k] = copyMetadataValue(v)
+        }
+        return copy
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun copyMetadataValue(value: Any): Any = when (value) {
+        is Array<*> -> when {
+            value.isArrayOf<String>() -> (value as Array<String>).copyOf()
+            value.all { it is Array<*> && it.isArrayOf<String>() } ->
+                Array(value.size) { i -> (value[i] as Array<String>).copyOf() }
+            else -> value.copyOf()
+        }
+        is List<*> -> value.map { if (it != null) copyMetadataValue(it) else null }
+        is Map<*, *> -> value.entries.associate { (k, v) -> k to (if (v != null) copyMetadataValue(v) else null) }
+        else -> value
     }
 
     companion object {

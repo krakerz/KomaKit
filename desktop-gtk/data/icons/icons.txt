@@ -28,3 +28,9 @@ kk-edit-symbolic                pencil
 kk-read-symbolic                square-check
 kk-unread-symbolic              square
 kk-open-site-symbolic           globe
+kk-languages-symbolic           languages
+kk-eye-symbolic                 eye
+kk-eye-off-symbolic             eye-off
+kk-copy-symbolic                copy
+kk-sparkles-symbolic            sparkles
+kk-shield-alert-symbolic        shield-alert

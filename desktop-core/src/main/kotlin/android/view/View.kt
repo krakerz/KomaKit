@@ -4,6 +4,7 @@ package android.view
 
 import android.content.Context
 import android.content.res.Resources
+import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +22,20 @@ open class Display
 open class Surface
 
 open class MotionEvent {
+    private data class PointerSnapshot(
+        val id: Int,
+        val toolType: Int,
+        val x: Float,
+        val y: Float,
+        val pressure: Float,
+        val size: Float,
+    )
+
+    private var downTime: Long = 0L
+    private var eventTime: Long = 0L
+    private var action: Int = 0
+    private var pointers: List<PointerSnapshot> = emptyList()
+
     open class PointerProperties {
         @JvmField var id: Int = 0
 
@@ -47,9 +62,67 @@ open class MotionEvent {
         @JvmField var y: Float = 0f
     }
 
+    open fun getAction(): Int = action
+
+    open fun getActionMasked(): Int = action and ACTION_MASK
+
+    open fun getDownTime(): Long = downTime
+
+    open fun getEventTime(): Long = eventTime
+
+    open fun getPointerCount(): Int = pointers.size
+
+    open fun getPointerId(pointerIndex: Int): Int = pointers.getOrNull(pointerIndex)?.id ?: 0
+
+    open fun getX(): Float = getX(0)
+
+    open fun getY(): Float = getY(0)
+
+    open fun getX(pointerIndex: Int): Float = pointers.getOrNull(pointerIndex)?.x ?: 0f
+
+    open fun getY(pointerIndex: Int): Float = pointers.getOrNull(pointerIndex)?.y ?: 0f
+
+    open fun getPressure(): Float = getPressure(0)
+
+    open fun getPressure(pointerIndex: Int): Float = pointers.getOrNull(pointerIndex)?.pressure ?: 0f
+
     open fun recycle() {}
 
     companion object {
+        const val ACTION_MASK = 0xff
+        const val ACTION_DOWN = 0
+        const val ACTION_UP = 1
+        const val ACTION_MOVE = 2
+        const val ACTION_CANCEL = 3
+        const val ACTION_POINTER_DOWN = 5
+        const val ACTION_POINTER_UP = 6
+        const val TOOL_TYPE_UNKNOWN = 0
+        const val TOOL_TYPE_FINGER = 1
+
+        @JvmStatic
+        fun obtain(
+            downTime: Long,
+            eventTime: Long,
+            action: Int,
+            x: Float,
+            y: Float,
+            metaState: Int,
+        ): MotionEvent = MotionEvent().also { event ->
+            event.downTime = downTime
+            event.eventTime = eventTime
+            event.action = action
+            event.pointers = listOf(
+                PointerSnapshot(
+                    id = 0,
+                    toolType = TOOL_TYPE_UNKNOWN,
+                    x = x,
+                    y = y,
+                    pressure = 1f,
+                    size = 1f,
+                ),
+            )
+        }
+
         @JvmStatic
         fun obtain(
             downTime: Long,
@@ -66,7 +139,24 @@ open class MotionEvent {
             edgeFlags: Int,
             source: Int,
             flags: Int,
-        ): MotionEvent = MotionEvent()
+        ): MotionEvent = MotionEvent().also { event ->
+            event.downTime = downTime
+            event.eventTime = eventTime
+            event.action = action
+            val count = pointerCount.coerceIn(0, minOf(pointerProperties.size, pointerCoords.size))
+            event.pointers = List(count) { i ->
+                val prop = pointerProperties[i]
+                val coord = pointerCoords[i]
+                PointerSnapshot(
+                    id = prop.id,
+                    toolType = prop.toolType,
+                    x = coord.x,
+                    y = coord.y,
+                    pressure = coord.pressure,
+                    size = coord.size,
+                )
+            }
+        }
     }
 }
 
@@ -94,6 +184,8 @@ open class View(private val contextRef: Context) {
     private var onClickListener: OnClickListener? = null
     private var horizontalScrollBarEnabled: Boolean = false
     private var verticalScrollBarEnabled: Boolean = false
+    private var scrollX: Int = 0
+    private var scrollY: Int = 0
 
     open fun getId(): Int = idRef
 
@@ -200,6 +292,21 @@ open class View(private val contextRef: Context) {
     open fun getContentDescription(): CharSequence? = contentDescriptionRef
 
     open fun dispatchTouchEvent(event: MotionEvent): Boolean = false
+
+    open fun draw(canvas: Canvas) {}
+
+    open fun getScrollX(): Int = scrollX
+
+    open fun getScrollY(): Int = scrollY
+
+    open fun scrollTo(x: Int, y: Int) {
+        scrollX = x
+        scrollY = y
+    }
+
+    open fun scrollBy(x: Int, y: Int) {
+        scrollTo(scrollX + x, scrollY + y)
+    }
 
     open fun getContext(): Context = contextRef
 

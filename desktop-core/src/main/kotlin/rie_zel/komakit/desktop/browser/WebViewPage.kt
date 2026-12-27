@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.chromium.support_lib_glue.OriginMatchedHeader
 import rie_zel.komakit.desktop.network.CLEARANCE_COOKIES
 import java.io.Closeable
 import java.io.InputStream
@@ -31,21 +33,42 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+
+data class TouchPoint(val x: Float, val y: Float, val id: Int = 0, val pressure: Float = 0f)
 
 class PageRequest(val url: String, val method: String, val headers: Map<String, String>, val isMainFrame: Boolean)
 
 /** [body] is read and closed by the page. */
 class PageResponse(val status: Int, val reason: String?, val headers: Map<String, String>, val body: InputStream?)
 
+data class PageMessageListener(
+    val id: Long,
+    val jsObjectName: String,
+    val allowedOriginRules: List<String>,
+    val worldName: String,
+)
+
+data class PageEventScript(
+    val id: Long,
+    val script: String,
+    val allowedOriginRules: List<String>,
+    val event: Int,
+    val worldName: String,
+)
+
 data class PageSettings(
     /** Null for the browser's own. */
     val userAgent: String? = null,
+    val userAgentMetadata: Map<String, Any>? = null,
     val javaScript: Boolean = true,
     val blockImages: Boolean = false,
     /** Used from the next document on. */
     val interfaces: List<PageInterface> = emptyList(),
+    val messageListeners: List<PageMessageListener> = emptyList(),
+    val eventScripts: List<PageEventScript> = emptyList(),
 )
 
 /**
@@ -62,6 +85,19 @@ interface WebViewPageListener {
 
     /** Null for a method without a result. */
     fun callInterface(name: String, method: String, args: JsonArray): JsonElement?
+
+    /** Origin-matched request headers active for this page's profile. */
+    fun originHeaders(): List<OriginMatchedHeader> = emptyList()
+
+    /** Called when a registered `WebMessageListener` receives a message from a page or isolated world. */
+    fun onWebMessage(
+        listenerId: Long,
+        data: String?,
+        arrayBuffer: ByteArray?,
+        sourceOrigin: String,
+        isMainFrame: Boolean,
+        reply: (script: String, onComplete: (result: String?, error: String?) -> Unit) -> Unit,
+    ) {}
 }
 
 /** One invisible page. No method waits for the browser. After [close] the listener hears nothing more. */
@@ -79,8 +115,27 @@ class WebViewPage internal constructor(
         val cdp get() = lease.browser.cdp
     }
 
+    private data class BindingEntry(val name: String, val worldName: String)
+
+    private data class ScriptEntry(val source: String, val worldName: String)
+
+    private data class ExecutionContextInfo(
+        val sessionId: String,
+        val contextId: Int,
+        val frameId: String,
+        val origin: String,
+        val name: String,
+        val isDefault: Boolean,
+    )
+
     /** What the browser was last told. */
-    private data class Applied(val userAgent: String = "", val javaScript: Boolean = true, val script: String? = null)
+    private data class Applied(
+        val userAgent: String = "",
+        val userAgentMetadata: JsonObject? = null,
+        val javaScript: Boolean = true,
+        val bindings: List<BindingEntry> = emptyList(),
+        val scripts: List<ScriptEntry> = emptyList(),
+    )
 
     /** What a load adds to the request for its document, taken once. */
     private class Pending(val url: HttpUrl, val headers: Map<String, String>, val document: PageResponse?)
@@ -99,6 +154,7 @@ class WebViewPage internal constructor(
     private val calls = threads("webview-bridge", 1)
     private val intercepts = threads("webview-intercept", MAX_INTERCEPTS)
     private val subscriptions = ConcurrentHashMap<String, Closeable>()
+    private val executionContexts = ConcurrentHashMap<Pair<String, Int>, ExecutionContextInfo>()
     private val pending = AtomicReference<Pending?>()
     private val closing = AtomicBoolean()
 
@@ -115,7 +171,8 @@ class WebViewPage internal constructor(
     private var lastActivity = System.nanoTime()
 
     // Only used on the worker.
-    private var scriptId: String? = null
+    private val addedScriptIds = mutableListOf<String>()
+    private val addedBindings = LinkedHashMap<String, String>()
     private var loads = 0
     private var currentUrl = BLANK
     private var ownNavigation = false
@@ -171,6 +228,52 @@ class WebViewPage internal constructor(
         loads++
         pending.set(null)
         link?.run { cdp.send("Page.stopLoading", sessionId = sessionId) }
+    }
+
+    /** Dispatches a synthetic touch event into the page's live viewport. */
+    fun dispatchTouchEvent(
+        type: String,
+        points: List<TouchPoint>,
+        viewWidth: Int,
+        viewHeight: Int,
+    ) = command {
+        val link = connect()
+        val (vpWidth, vpHeight) = viewportSize(link)
+        val params = buildJsonObject {
+            put("type", type)
+            putJsonArray("touchPoints") {
+                if (type != "touchEnd" && type != "touchCancel") {
+                    for (point in points) {
+                        val rawX = if (viewWidth > 0) (point.x / viewWidth) * vpWidth else point.x.toDouble()
+                        val rawY = if (viewHeight > 0) (point.y / viewHeight) * vpHeight else point.y.toDouble()
+                        val mappedX = rawX.coerceIn(1.0, maxOf(1.0, vpWidth - 2.0)).roundToInt()
+                        val mappedY = rawY.coerceIn(1.0, maxOf(1.0, vpHeight - 2.0)).roundToInt()
+                        addJsonObject {
+                            put("x", mappedX)
+                            put("y", mappedY)
+                            put("id", point.id)
+                        }
+                    }
+                }
+            }
+        }
+        await(listOf(link.cdp.send("Input.dispatchTouchEvent", params, link.sessionId)))
+    }
+
+    private fun viewportSize(link: Link): Pair<Double, Double> {
+        val metrics = runCatching {
+            link.cdp.send("Page.getLayoutMetrics", sessionId = link.sessionId)
+                .get(REPLY_WAIT_SECONDS, TimeUnit.SECONDS)
+        }.getOrNull() ?: return DEFAULT_VIEWPORT_WIDTH to DEFAULT_VIEWPORT_HEIGHT
+        val visual = metrics["cssVisualViewport"]?.jsonObject
+        val layout = metrics["cssLayoutViewport"]?.jsonObject
+        val width = visual?.get("clientWidth")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: layout?.get("clientWidth")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: DEFAULT_VIEWPORT_WIDTH
+        val height = visual?.get("clientHeight")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: layout?.get("clientHeight")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: DEFAULT_VIEWPORT_HEIGHT
+        return width to height
     }
 
     override fun close() {
@@ -294,6 +397,7 @@ class WebViewPage internal constructor(
     private fun dropSubscriptions() {
         subscriptions.values.forEach { it.close() }
         subscriptions.clear()
+        executionContexts.clear()
     }
 
     private fun crash() {
@@ -313,42 +417,105 @@ class WebViewPage internal constructor(
                 it.name in CLEARANCE_COOKIES && it.userAgent != null && it.toOkHttpCookie().matches(target)
             }?.userAgent
         }
-        val userAgent = (clearance ?: settings.userAgent).takeIf { it != link.browser.userAgent }.orEmpty()
-        val script = settings.interfaces.takeIf { it.isNotEmpty() }?.let { bridgeScript(it, bridgePath) }
-        val next = Applied(userAgent, settings.javaScript, script)
+        val metadataJson = settings.userAgentMetadata?.let(::userAgentMetadataJson)
+        val effectiveUa = clearance ?: settings.userAgent ?: link.browser.userAgent
+        // Emulation.setUserAgentOverride requires a non-empty userAgent whenever userAgentMetadata is set.
+        val userAgent = if (metadataJson != null) {
+            effectiveUa
+        } else {
+            effectiveUa.takeIf { it != link.browser.userAgent }.orEmpty()
+        }
+        val bindings = settings.messageListeners.map { BindingEntry(bindingName(it.id), it.worldName) }
+        val scripts = buildList {
+            settings.interfaces.takeIf { it.isNotEmpty() }?.let {
+                add(ScriptEntry(bridgeScript(it, bridgePath), ""))
+            }
+            for (wm in settings.messageListeners) {
+                add(ScriptEntry(webMessageShimScript(wm), wm.worldName))
+            }
+            for (es in settings.eventScripts) {
+                add(ScriptEntry(eventScriptSource(es), es.worldName))
+            }
+        }
+        val next = Applied(userAgent, metadataJson, settings.javaScript, bindings, scripts)
         val last = applied
         if (next == last) return
         applied = next
         val replies = mutableListOf<CompletableFuture<JsonObject>>()
-        if (next.userAgent != last.userAgent) replies += sendUserAgent(link, link.sessionId, next.userAgent)
+        if (next.userAgent != last.userAgent || next.userAgentMetadata != last.userAgentMetadata) {
+            replies += sendUserAgent(link, link.sessionId, next.userAgent, next.userAgentMetadata)
+        }
         if (next.javaScript != last.javaScript) replies += sendJavaScript(link, link.sessionId, next.javaScript)
-        if (next.script != last.script) {
-            scriptId?.let { id ->
+        if (next.bindings != last.bindings) {
+            val wanted = next.bindings.associate { it.name to it.worldName }
+            val toRemove = addedBindings.entries.filter { (name, world) -> wanted[name] != world }.map { it.key }
+            for (name in toRemove) {
+                replies += sendRemoveBinding(link, link.sessionId, name)
+                addedBindings.remove(name)
+            }
+            for (entry in next.bindings) {
+                if (addedBindings[entry.name] != entry.worldName) {
+                    replies += sendAddBinding(link, link.sessionId, entry)
+                    addedBindings[entry.name] = entry.worldName
+                }
+            }
+        }
+        if (next.scripts != last.scripts) {
+            for (id in addedScriptIds) {
                 replies += link.cdp.send(
                     "Page.removeScriptToEvaluateOnNewDocument",
                     buildJsonObject { put("identifier", id) },
                     link.sessionId,
                 )
             }
-            scriptId = null
-            if (script != null) {
-                val added = sendScript(link, link.sessionId, script)
+            addedScriptIds.clear()
+            if (scripts.isNotEmpty()) {
+                val added = scripts.map { sendScript(link, link.sessionId, it) }
                 await(replies + added)
-                scriptId = added.getNow(null)?.text("identifier")
+                for (future in added) {
+                    future.getNow(null)?.text("identifier")?.let(addedScriptIds::add)
+                }
                 return
             }
         }
         await(replies)
     }
 
-    private fun sendUserAgent(link: Link, session: String, userAgent: String) =
-        link.cdp.send("Emulation.setUserAgentOverride", buildJsonObject { put("userAgent", userAgent) }, session)
+    private fun sendUserAgent(link: Link, session: String, userAgent: String, metadata: JsonObject? = null) =
+        link.cdp.send(
+            "Emulation.setUserAgentOverride",
+            buildJsonObject {
+                put("userAgent", userAgent)
+                if (metadata != null) put("userAgentMetadata", metadata)
+            },
+            session,
+        )
 
     private fun sendJavaScript(link: Link, session: String, enabled: Boolean) =
         link.cdp.send("Emulation.setScriptExecutionDisabled", buildJsonObject { put("value", !enabled) }, session)
 
-    private fun sendScript(link: Link, session: String, script: String) =
-        link.cdp.send("Page.addScriptToEvaluateOnNewDocument", buildJsonObject { put("source", script) }, session)
+    private fun sendAddBinding(link: Link, session: String, entry: BindingEntry) =
+        link.cdp.send(
+            "Runtime.addBinding",
+            buildJsonObject {
+                put("name", entry.name)
+                if (entry.worldName.isNotEmpty()) put("executionContextName", entry.worldName)
+            },
+            session,
+        )
+
+    private fun sendRemoveBinding(link: Link, session: String, name: String) =
+        link.cdp.send("Runtime.removeBinding", buildJsonObject { put("name", name) }, session)
+
+    private fun sendScript(link: Link, session: String, entry: ScriptEntry) =
+        link.cdp.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            buildJsonObject {
+                put("source", entry.source)
+                if (entry.worldName.isNotEmpty()) put("worldName", entry.worldName)
+            },
+            session,
+        )
 
     /** The commands every page and cross-site frame starts with. Doesn't wait. */
     private fun setUp(link: Link, session: String): List<CompletableFuture<JsonObject>> {
@@ -359,6 +526,7 @@ class WebViewPage internal constructor(
             send("Page.enable"),
             send("Runtime.enable"),
             send("Page.setBypassCSP") { put("enabled", true) },
+            send("Emulation.setTouchEmulationEnabled") { put("enabled", true) },
             send("Target.setAutoAttach") {
                 put("autoAttach", true)
                 put("waitForDebuggerOnStart", true)
@@ -415,7 +583,10 @@ class WebViewPage internal constructor(
         when (event.method) {
             "Fetch.requestPaused" -> onPaused(link, session, params)
             "Target.attachedToTarget" -> onAttached(link, params)
-            "Target.detachedFromTarget" -> params.text("sessionId")?.let { subscriptions.remove(it)?.close() }
+            "Target.detachedFromTarget" -> params.text("sessionId")?.let { detached ->
+                subscriptions.remove(detached)?.close()
+                executionContexts.keys.removeIf { it.first == detached }
+            }
             "Page.javascriptDialogOpening" -> link.cdp.send(
                 "Page.handleJavaScriptDialog",
                 // Refusing to leave a page would stop the navigation.
@@ -425,9 +596,81 @@ class WebViewPage internal constructor(
             "Inspector.targetCrashed" -> if (session == link.sessionId) post { crash() }
             "Page.frameNavigated" -> if (session == link.sessionId) post { onNavigated(params) }
             "Page.loadEventFired" -> if (session == link.sessionId) post { onLoaded() }
+            "Runtime.executionContextCreated" -> onExecutionContextCreated(session, params)
+            "Runtime.executionContextDestroyed" -> onExecutionContextDestroyed(session, params)
+            "Runtime.executionContextsCleared" -> executionContexts.keys.removeIf { it.first == session }
+            "Runtime.bindingCalled" -> post { onBindingCalled(link, session, params) }
             "Runtime.consoleAPICalled" -> post { onConsole(params) }
             "Runtime.exceptionThrown" -> post { onException(params) }
         }
+    }
+
+    private fun onExecutionContextCreated(session: String, params: JsonObject) {
+        val ctx = params["context"]?.jsonObject ?: return
+        val id = ctx["id"]?.jsonPrimitive?.intOrNull ?: return
+        val aux = ctx["auxData"]?.jsonObject
+        val frameId = aux?.text("frameId").orEmpty()
+        val isDefault = aux?.get("isDefault")?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+        val origin = ctx.text("origin").orEmpty()
+        val name = ctx.text("name").orEmpty()
+        executionContexts[session to id] = ExecutionContextInfo(session, id, frameId, origin, name, isDefault)
+    }
+
+    private fun onExecutionContextDestroyed(session: String, params: JsonObject) {
+        val id = params["executionContextId"]?.jsonPrimitive?.intOrNull ?: return
+        executionContexts.remove(session to id)
+    }
+
+    private fun onBindingCalled(link: Link, session: String, params: JsonObject) {
+        if (isClosed) return
+        val name = params.text("name") ?: return
+        val wm = settings.messageListeners.firstOrNull { bindingName(it.id) == name } ?: return
+        val payload = params.text("payload").orEmpty()
+        val ctxId = params["executionContextId"]?.jsonPrimitive?.intOrNull ?: return
+        val ctx = executionContexts[session to ctxId]
+        val originRaw = ctx?.origin.takeUnless { it.isNullOrEmpty() } ?: currentUrl
+        val originStr = OriginRules.originStringOf(originRaw).ifEmpty { originRaw }
+        if (!OriginRules.matches(wm.allowedOriginRules, originStr)) return
+        val isMainFrame = session == link.sessionId &&
+            (ctx == null || ctx.frameId.isEmpty() || ctx.frameId == link.targetId)
+
+        var data: String? = null
+        var arrayBuffer: ByteArray? = null
+        val parsed = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull()
+        when (parsed?.get("t")?.jsonPrimitive?.intOrNull) {
+            1 -> {
+                val b64 = parsed.text("b").orEmpty()
+                arrayBuffer = runCatching { Base64.getDecoder().decode(b64) }.getOrDefault(ByteArray(0))
+            }
+            0 -> data = parsed.text("s").orEmpty()
+            else -> data = payload
+        }
+
+        val reply: (String, (String?, String?) -> Unit) -> Unit = { script, onComplete ->
+            if (isClosed) {
+                onComplete(null, "The WebView is closed")
+            } else {
+                val evalParams = buildJsonObject {
+                    put("expression", script)
+                    put("contextId", ctxId)
+                    put("returnByValue", true)
+                }
+                link.cdp.send("Runtime.evaluate", evalParams, session).whenComplete { replyObj, error ->
+                    if (error != null) {
+                        onComplete(null, error.message ?: error.toString())
+                    } else if (replyObj["exceptionDetails"] != null) {
+                        val details = replyObj["exceptionDetails"]?.jsonObject
+                        val msg = details?.get("exception")?.jsonObject?.text("description")
+                            ?: details?.text("text")
+                            ?: "JavaScript error"
+                        onComplete(null, msg)
+                    } else {
+                        onComplete(resultJson(replyObj), null)
+                    }
+                }
+            }
+        }
+        listener.onWebMessage(wm.id, data, arrayBuffer, originStr, isMainFrame, reply)
     }
 
     private fun onAttached(link: Link, params: JsonObject) {
@@ -436,9 +679,12 @@ class WebViewPage internal constructor(
         if (params["targetInfo"]?.jsonObject?.text("type") == "iframe") {
             setUp(link, session)
             val state = applied
-            if (state.userAgent.isNotEmpty()) sendUserAgent(link, session, state.userAgent)
+            if (state.userAgent.isNotEmpty() || state.userAgentMetadata != null) {
+                sendUserAgent(link, session, state.userAgent, state.userAgentMetadata)
+            }
             if (!state.javaScript) sendJavaScript(link, session, enabled = false)
-            state.script?.let { sendScript(link, session, it) }
+            for (binding in state.bindings) sendAddBinding(link, session, binding)
+            for (script in state.scripts) sendScript(link, session, script)
         } else {
             // Workers that have it get their requests checked too.
             sendFetch(link, session)
@@ -581,11 +827,26 @@ class WebViewPage internal constructor(
         load?.document?.let { return Answer.Fulfil(it) }
         if (settings.blockImages && type == "Image" && parsed != null) return Answer.Fail("BlockedByClient")
 
-        val sent = if (load == null || load.headers.isEmpty()) {
+        val loadHeaders = if (load == null || load.headers.isEmpty()) {
             headers
         } else {
             val replaced = load.headers.keys.map { it.lowercase() }
             headers.filterKeys { it.lowercase() !in replaced } + load.headers
+        }
+        val extra = listener.originHeaders().filter { OriginRules.matches(it.originRules, url) }
+        val sent = if (extra.isEmpty()) {
+            loadHeaders
+        } else {
+            val present = loadHeaders.keys.mapTo(HashSet()) { it.lowercase() }
+            val merged = LinkedHashMap<String, String>(loadHeaders)
+            var changed = false
+            for (rule in extra) {
+                if (present.add(rule.name.lowercase())) {
+                    merged[rule.name] = rule.value
+                    changed = true
+                }
+            }
+            if (changed) merged else loadHeaders
         }
         if (!redirected) {
             val response = try {
@@ -678,6 +939,8 @@ class WebViewPage internal constructor(
         const val MAX_INTERCEPTS = 16
         const val MAX_BODY = 10 * 1024 * 1024
         const val REPLY_WAIT_SECONDS = 10L
+        const val DEFAULT_VIEWPORT_WIDTH = 800.0
+        const val DEFAULT_VIEWPORT_HEIGHT = 600.0
         val CLOSE_TARGET_TIMEOUT = 2.seconds
         const val THREAD_IDLE_SECONDS = 10L
         val SCHEMES = setOf("http", "https", "data", "blob")
@@ -712,6 +975,109 @@ class WebViewPage internal constructor(
             if (reply == null || reply["exceptionDetails"] != null) return "null"
             val value = reply["result"]?.jsonObject?.get("value") ?: return "null"
             return value.toString().replace("<", "\\u003C")
+        }
+
+        fun bindingName(id: Long): String = "__kk_wm_$id"
+
+        fun webMessageShimScript(wm: PageMessageListener): String {
+            val bn = bindingName(wm.id)
+            val obj = JsonPrimitive(wm.jsObjectName).toString()
+            val cond = OriginRules.jsOriginCondition(wm.allowedOriginRules)
+            return """
+                (function(){
+                  var __s = globalThis['$bn'];
+                  try { delete globalThis['$bn']; } catch (_) {}
+                  if (typeof __s !== 'function') return;
+                  if (!($cond)) return;
+                  function __b64(bytes) {
+                    var bin = '';
+                    var chunk = 0x8000;
+                    for (var i = 0; i < bytes.length; i += chunk) {
+                      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+                    }
+                    return btoa(bin);
+                  }
+                  globalThis[$obj] = {
+                    postMessage: function(msg) {
+                      if (msg instanceof ArrayBuffer) {
+                        __s(JSON.stringify({ t: 1, b: __b64(new Uint8Array(msg)) }));
+                      } else if (ArrayBuffer.isView(msg)) {
+                        __s(JSON.stringify({ t: 1, b: __b64(new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength)) }));
+                      } else {
+                        __s(JSON.stringify({ t: 0, s: msg == null ? '' : String(msg) }));
+                      }
+                    }
+                  };
+                })();
+            """.trimIndent()
+        }
+
+        fun eventScriptSource(es: PageEventScript): String {
+            val cond = OriginRules.jsOriginCondition(es.allowedOriginRules)
+            val body = if (es.event == 1) {
+                """
+                var __kk_run = function(){
+                ${es.script}
+                };
+                if (document.readyState === 'loading') {
+                  document.addEventListener('DOMContentLoaded', __kk_run, { once: true });
+                } else {
+                  __kk_run();
+                }
+                """.trimIndent()
+            } else {
+                es.script
+            }
+            return if (OriginRules.isWildcardAll(es.allowedOriginRules)) {
+                "(function(){\n$body\n})();"
+            } else {
+                "(function(){if(!($cond))return;\n$body\n})();"
+            }
+        }
+
+        fun userAgentMetadataJson(map: Map<String, Any>): JsonObject = buildJsonObject {
+            val brandList = map["BRAND_VERSION_LIST"]
+            if (brandList is Array<*>) {
+                putJsonArray("brands") {
+                    for (item in brandList) {
+                        val row = item as? Array<*> ?: continue
+                        val brand = row.getOrNull(0)?.toString() ?: continue
+                        val major = row.getOrNull(1)?.toString().orEmpty()
+                        addJsonObject {
+                            put("brand", brand)
+                            put("version", major)
+                        }
+                    }
+                }
+                putJsonArray("fullVersionList") {
+                    for (item in brandList) {
+                        val row = item as? Array<*> ?: continue
+                        val brand = row.getOrNull(0)?.toString() ?: continue
+                        val full = row.getOrNull(2)?.toString() ?: row.getOrNull(1)?.toString().orEmpty()
+                        addJsonObject {
+                            put("brand", brand)
+                            put("version", full)
+                        }
+                    }
+                }
+            }
+            (map["FULL_VERSION"] as? String)?.let { put("fullVersion", it) }
+            // CDP requires platform, platformVersion, architecture, model, and mobile on UserAgentMetadata.
+            put("platform", (map["PLATFORM"] as? String).orEmpty())
+            put("platformVersion", (map["PLATFORM_VERSION"] as? String).orEmpty())
+            put("architecture", (map["ARCHITECTURE"] as? String).orEmpty())
+            put("model", (map["MODEL"] as? String).orEmpty())
+            put("mobile", (map["MOBILE"] as? Boolean) ?: false)
+            map["BITNESS"]?.let { put("bitness", it.toString()) }
+            put("wow64", (map["WOW64"] as? Boolean) ?: false)
+            val formFactors = map["FORM_FACTORS"]
+            if (formFactors is Array<*>) {
+                putJsonArray("formFactors") {
+                    for (ff in formFactors) {
+                        (ff as? String)?.let { add(JsonPrimitive(it)) }
+                    }
+                }
+            }
         }
     }
 }

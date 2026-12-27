@@ -1,6 +1,7 @@
 package rie_zel.komakit.plugin.host.external
 
 import rie_zel.komakit.plugin.api.Capability
+import rie_zel.komakit.plugin.api.PluginPlatform
 import rie_zel.komakit.plugin.api.model.ContentType
 
 /** What the manifest of an installed APK says about its plugin service (nothing was bound yet). */
@@ -17,6 +18,7 @@ data class ExternalCandidate(
     val description: String,
     val exported: Boolean,
     val versionName: String = "",
+    val platforms: Set<PluginPlatform> = setOf(PluginPlatform.ANDROID),
 )
 
 interface PluginPackageScanner {

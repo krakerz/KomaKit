@@ -2,14 +2,17 @@
 //! L→R / R→L reading direction, and image fit/scale modes.
 
 use crate::app::{
-    AppCtx, ReaderTarget, apply_decoded_image, decode_image_file, spawn_bg, spawn_image_job,
+    AppCtx, ReaderTarget, apply_decoded_image, decode_image_file_with_render, spawn_bg,
+    spawn_image_job,
 };
 use crate::model::{
-    ChapterItem, MangaItem, PageItem, ReaderMode, ReaderScale, ReadingDirection, ReadingProgress,
+    ChapterItem, MangaItem, PageItem, PluginContentType, ReaderMode, ReaderRenderConfig,
+    ReaderScale, ReadingDirection, ReadingProgress,
 };
 use crate::sidecar::{CancelToken, ChapterRef, MangaRef, SidecarClient};
 use crate::store::{now_ms, save_progress};
 use crate::ui::browser_session;
+use crate::ui::plugin_overlay::{ReaderPluginCoordinator, ReaderRenderHook};
 use crate::ui::webtoon::{Opening, Strip, display_size};
 use gtk4::gdk;
 use gtk4::glib;
@@ -21,10 +24,12 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 /// Opens the reader inside the right-hand inline pane (two-pane layout).
-/// Narrowest reader pane: what is left of a 1000 px window beside a view.
-const NARROW_MIN_WIDTH: i32 = 357;
+/// Narrowest reader pane: the page buttons in one line. The window's minimum width leaves room for it.
+const NARROW_MIN_WIDTH: i32 = 384;
 /// Widest reader pane that still uses the narrow layout.
 const NARROW_MAX_WIDTH: f64 = 560.0;
+/// Widest reader pane in which the plugin buttons get a line of their own.
+const PLUGIN_LINE_MAX_WIDTH: f64 = 440.0;
 
 pub fn open_reader_window(ctx: &AppCtx, target: ReaderTarget) {
     let widget = build_reader_widget(ctx, target, false);
@@ -64,34 +69,37 @@ fn adaptive_bin(
     tv: &adw::ToolbarView,
     header: &adw::HeaderBar,
     dropdowns: &gtk4::Box,
+    plugin_bar: &gtk4::Box,
     second_bar: &gtk4::Box,
     bottom: &gtk4::Box,
-    page_lbl: &gtk4::Label,
-    narrow_page_lbl: &gtk4::Label,
+    (page_lbl, narrow_page_lbl): (&gtk4::Label, &gtk4::Label),
 ) -> adw::BreakpointBin {
     let bin = adw::BreakpointBin::new();
     bin.set_child(Some(tv));
     // The bin reports this instead of its child's minimum: the narrow layout has to fit in it.
     bin.set_size_request(NARROW_MIN_WIDTH, 240);
-    let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        NARROW_MAX_WIDTH,
-        adw::LengthUnit::Px,
-    ));
     let apply = {
         let header = header.clone();
         let dropdowns = dropdowns.clone();
+        let plugin_bar = plugin_bar.clone();
         let second_bar = second_bar.clone();
         let bottom = bottom.clone();
         let page_lbl = page_lbl.clone();
         let narrow_page_lbl = narrow_page_lbl.clone();
-        move |narrow: bool| {
+        move |narrow: bool, plugin_line: bool| {
             if narrow {
                 header.remove(&dropdowns);
                 second_bar.append(&dropdowns);
             } else {
                 second_bar.remove(&dropdowns);
                 header.pack_end(&dropdowns);
+            }
+            if narrow && plugin_line {
+                dropdowns.remove(&plugin_bar);
+                second_bar.prepend(&plugin_bar);
+            } else if plugin_bar.parent().as_ref() == Some(second_bar.upcast_ref()) {
+                second_bar.remove(&plugin_bar);
+                dropdowns.prepend(&plugin_bar);
             }
             second_bar.set_visible(narrow);
             narrow_page_lbl.set_visible(narrow);
@@ -107,12 +115,23 @@ fn adaptive_bin(
             bottom.set_margin_end(margin);
         }
     };
-    breakpoint.connect_apply({
-        let apply = apply.clone();
-        move |_| apply(true)
-    });
-    breakpoint.connect_unapply(move |_| apply(false));
-    bin.add_breakpoint(breakpoint);
+    // The last matching breakpoint wins, so the narrowest comes last.
+    for (width, plugin_line) in [(NARROW_MAX_WIDTH, false), (PLUGIN_LINE_MAX_WIDTH, true)] {
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            width,
+            adw::LengthUnit::Px,
+        ));
+        breakpoint.connect_apply({
+            let apply = apply.clone();
+            move |_| apply(true, plugin_line)
+        });
+        breakpoint.connect_unapply({
+            let apply = apply.clone();
+            move |_| apply(false, plugin_line)
+        });
+        bin.add_breakpoint(breakpoint);
+    }
     bin
 }
 
@@ -122,6 +141,8 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     tv.set_hexpand(true);
 
     let header = adw::HeaderBar::new();
+    // In the collapsed layout it would add a second way back to the sidebar.
+    header.set_show_back_button(false);
     header.set_show_start_title_buttons(false);
     header.set_show_end_title_buttons(is_popout);
 
@@ -224,13 +245,17 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     header.pack_end(&popout_btn);
     let dropdowns = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     dropdowns.set_halign(gtk4::Align::Center);
+    let plugin_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    plugin_bar.set_visible(false);
+    plugin_bar.set_halign(gtk4::Align::Center);
+    dropdowns.append(&plugin_bar);
     dropdowns.append(&mode_dd);
     dropdowns.append(&dir_dd);
     dropdowns.append(&scale_dd);
     header.pack_end(&dropdowns);
     tv.add_top_bar(&header);
     // Holds the dropdowns in a narrow pane.
-    let second_bar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let second_bar = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     second_bar.set_margin_bottom(6);
     second_bar.set_visible(false);
     tv.add_top_bar(&second_bar);
@@ -275,10 +300,10 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         &tv,
         &header,
         &dropdowns,
+        &plugin_bar,
         &second_bar,
         &bottom,
-        &page_lbl,
-        &narrow_page_lbl,
+        (&page_lbl, &narrow_page_lbl),
     );
 
     // Otherwise Space would press the last clicked button again instead of scrolling.
@@ -314,6 +339,13 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     });
     scroll.add_controller(click);
 
+    let initial_ct = if target.mode == ReaderMode::Webtoon {
+        PluginContentType::Webtoon
+    } else {
+        PluginContentType::Manga
+    };
+    let plugins = ReaderPluginCoordinator::new(ctx, target.manga.clone(), plugin_bar, initial_ct);
+
     let reader = Rc::new(Reader {
         ctx: ctx.clone(),
         manga: target.manga,
@@ -325,6 +357,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         next_pg_btn: next_pg_btn.clone(),
         scroll: scroll.clone(),
         container,
+        plugins: Rc::clone(&plugins),
         ch_idx: Cell::new(target.chapter_index),
         cur_page: Cell::new(target.initial_page),
         mode: Cell::new(target.mode),
@@ -343,6 +376,17 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         pending: Cell::new(None),
         save_timer: RefCell::new(None),
     });
+
+    {
+        let weak = Rc::downgrade(&reader);
+        plugins.set_on_render_changed(move || {
+            with(&weak, |r| {
+                if !r.pages.borrow().is_empty() {
+                    r.render();
+                }
+            });
+        });
+    }
 
     // Signal handlers below hold weak references only; this one is what keeps the reader alive,
     // and it goes away with the widget.
@@ -502,6 +546,7 @@ pub(super) struct PageSource {
     sidecar: SidecarClient,
     pkg: String,
     src_id: String,
+    render_hook: Option<ReaderRenderHook>,
 }
 
 impl PageSource {
@@ -537,6 +582,23 @@ impl PageSource {
         )?;
         Ok(reply.path)
     }
+
+    /// Returns `(resolved_image_path, optional_render_config)`, invoking active
+    /// `READER_RENDER` plugins' `transformPage` hook when present.
+    pub(super) fn resolved_page_path(
+        &self,
+        page: &PageItem,
+        total_pages: usize,
+        token: &CancelToken,
+    ) -> anyhow::Result<(String, Option<ReaderRenderConfig>)> {
+        let raw_path = self.local_path(page, token)?;
+        let Some(hook) = &self.render_hook else {
+            return Ok((raw_path, None));
+        };
+        let transformed =
+            hook.transform_page_path(&raw_path, page.index, total_pages, &page.image_url);
+        Ok((transformed, hook.render_config.clone()))
+    }
 }
 
 /// State of one reader view. Holds no reference to the view's root widget.
@@ -551,6 +613,7 @@ struct Reader {
     next_pg_btn: gtk4::Button,
     scroll: gtk4::ScrolledWindow,
     container: gtk4::Box,
+    plugins: Rc<ReaderPluginCoordinator>,
     ch_idx: Cell<usize>,
     cur_page: Cell<usize>,
     mode: Cell<ReaderMode>,
@@ -603,6 +666,15 @@ impl Reader {
             sidecar: self.ctx.sidecar_client(),
             pkg: self.manga.package_name.clone(),
             src_id: self.manga.source_id.clone(),
+            render_hook: self.plugins.render_hook(),
+        }
+    }
+
+    fn content_type(&self) -> PluginContentType {
+        if self.effective_mode() == ReaderMode::Webtoon {
+            PluginContentType::Webtoon
+        } else {
+            PluginContentType::Manga
         }
     }
 
@@ -660,7 +732,10 @@ impl Reader {
         if total == 0 {
             return;
         }
-        self.cur_page.set(page);
+        let prev_page = self.cur_page.replace(page);
+        if prev_page != page {
+            self.plugins.on_page_changed(page, total);
+        }
         self.page_lbl.set_text(&format!(
             "Page {} / {total} ({})",
             page + 1,
@@ -690,6 +765,7 @@ impl Reader {
 
     fn shutdown(&self) {
         self.flush();
+        self.plugins.shutdown();
         self.chapter_token.borrow().cancel();
         self.render_token.borrow().cancel();
         self.strip.take();
@@ -775,6 +851,7 @@ impl Reader {
 
         self.container.set_orientation(gtk4::Orientation::Vertical);
         self.container.set_spacing(0);
+        self.plugins.set_content_type(self.content_type());
         match mode {
             ReaderMode::Webtoon | ReaderMode::Auto => {
                 self.page_lbl
@@ -785,6 +862,7 @@ impl Reader {
                     &self.scroll,
                     &self.container,
                     self.page_source(),
+                    Rc::clone(&self.plugins),
                     pages,
                     Opening {
                         scale: self.scale.get(),
@@ -800,7 +878,8 @@ impl Reader {
                 let w = (pane_w - 16).max(320);
                 let h = (pane_h - 16).max(320);
                 self.container
-                    .append(&self.paged_picture(&pages[idx], (w, h), &token));
+                    .append(&self.paged_picture(&pages[idx], total, (w, h), &token));
+                self.plugins.update_visible_window(&[idx]);
                 self.page_lbl
                     .set_text(&format!("Page {} / {total} ({auto_tag})", idx + 1));
                 self.scroll.vadjustment().set_value(0.0);
@@ -812,7 +891,7 @@ impl Reader {
                 let half_w = ((pane_w - 32) / 2).max(240);
                 let h = (pane_h - 16).max(320);
                 let picture = |page: &PageItem| {
-                    let pic = self.paged_picture(page, (half_w, h), &token);
+                    let pic = self.paged_picture(page, total, (half_w, h), &token);
                     pic.set_valign(gtk4::Align::Center);
                     pic
                 };
@@ -824,6 +903,7 @@ impl Reader {
                     };
                     row.append(&picture(left));
                     row.append(&picture(right));
+                    self.plugins.update_visible_window(&[idx, idx + 1]);
                     self.page_lbl.set_text(&format!(
                         "Pages {}–{} / {total} ({auto_tag})",
                         idx + 1,
@@ -831,6 +911,7 @@ impl Reader {
                     ));
                 } else {
                     row.append(&picture(&pages[idx]));
+                    self.plugins.update_visible_window(&[idx]);
                     self.page_lbl
                         .set_text(&format!("Page {} / {total} ({auto_tag})", idx + 1));
                 }
@@ -841,13 +922,14 @@ impl Reader {
         self.save(self.ch_idx.get(), idx, total);
     }
 
-    /// A paged-mode picture that fills in once its image is decoded.
+    /// A paged-mode picture wrapped with a plugin overlay canvas that fills in once decoded.
     fn paged_picture(
         &self,
         page: &PageItem,
+        total_pages: usize,
         target: (i32, i32),
         token: &CancelToken,
-    ) -> gtk4::Picture {
+    ) -> gtk4::Widget {
         let scale = self.scale.get();
         let pic = gtk4::Picture::new();
         let is_original = scale == ReaderScale::Original;
@@ -863,30 +945,73 @@ impl Reader {
             pic.set_vexpand(true);
             pic.set_hexpand(true);
         }
+
+        let page_index = page.index.max(0) as usize;
+        let canvas = gtk4::DrawingArea::new();
+        canvas.set_hexpand(true);
+        canvas.set_vexpand(true);
+        let plugins_draw = Rc::clone(&self.plugins);
+        canvas.set_draw_func(move |area, cr, w, h| {
+            plugins_draw.draw_page_overlay(area, cr, w, h, page_index, is_original, false);
+        });
+        let click = gtk4::GestureClick::builder().button(1).build();
+        let plugins_click = Rc::clone(&self.plugins);
+        click.connect_pressed(move |g, n_press, x, y| {
+            if n_press == 1 && plugins_click.handle_canvas_click(page_index, x, y) {
+                g.set_state(gtk4::EventSequenceState::Claimed);
+            }
+        });
+        canvas.add_controller(click);
+
+        let overlay = gtk4::Overlay::new();
+        overlay.set_halign(gtk4::Align::Center);
+        overlay.set_child(Some(&pic));
+        overlay.add_overlay(&canvas);
+
         let source = self.page_source();
-        let page = page.clone();
+        let page_c = page.clone();
+        let image_url = page.image_url.clone();
         let pic_weak = pic.downgrade();
+        let canvas_weak = canvas.downgrade();
+        let plugins_done = Rc::downgrade(&self.plugins);
         spawn_image_job(
             token,
-            move |token| decode_image_file(&source.local_path(&page, token)?),
+            move |token| {
+                let (raw_path, render_cfg) =
+                    source.resolved_page_path(&page_c, total_pages, token)?;
+                let img = decode_image_file_with_render(&raw_path, render_cfg.as_ref())?;
+                Ok::<_, anyhow::Error>((raw_path, img))
+            },
             move |res| {
-                if let Ok(img) = res
+                if let Ok((raw_path, img)) = res
                     && let Some(p) = pic_weak.upgrade()
                 {
+                    let (img_w, img_h) = (img.width.unsigned_abs(), img.height.unsigned_abs());
                     if img.width > 0 && img.height > 0 {
                         let (w, h) = if scale == ReaderScale::FitPage {
                             target
                         } else {
-                            let size = (img.width.unsigned_abs(), img.height.unsigned_abs());
-                            display_size(scale, target, size)
+                            display_size(scale, target, (img_w, img_h))
                         };
                         p.set_size_request(w, h);
                     }
                     apply_decoded_image(&p, img);
+                    if let Some(plugins) = plugins_done.upgrade()
+                        && let Some(c) = canvas_weak.upgrade()
+                    {
+                        plugins.on_page_image_ready(
+                            page_index,
+                            &raw_path,
+                            (img_w, img_h),
+                            total_pages,
+                            &image_url,
+                            &c,
+                        );
+                    }
                 }
             },
         );
-        pic
+        overlay.upcast()
     }
 
     fn step_page(self: &Rc<Self>, dir: isize) {
@@ -906,7 +1031,10 @@ impl Reader {
         };
         let next =
             (self.cur_page.get() as isize + dir * step).clamp(0, (len - 1) as isize) as usize;
-        self.cur_page.set(next);
+        let prev = self.cur_page.replace(next);
+        if prev != next {
+            self.plugins.on_page_changed(next, len);
+        }
         self.render();
     }
 
@@ -960,6 +1088,8 @@ impl Reader {
                 })
                 .collect();
             self.status.set(NO_PAGES);
+            self.plugins
+                .on_chapter_loaded(&ch, &pages, self.content_type(), token.clone());
             self.pages.replace(pages);
             self.render();
             return;
@@ -971,6 +1101,8 @@ impl Reader {
         let ch_name = ch.name;
         let ch_memo = ch.memo;
         let manga = self.manga.clone();
+        let cache = self.ctx.cache.clone();
+        let manga_key_bg = manga_key.clone();
         let job_token = token.clone();
         let weak = Rc::downgrade(self);
         spawn_bg(
@@ -979,17 +1111,44 @@ impl Reader {
                     sidecar,
                     pkg,
                     src_id,
+                    ..
                 } = &source;
-                let pages = sidecar.pages_with_memo_refresh(
-                    pkg,
-                    src_id,
-                    ChapterRef {
-                        url: &ch_url,
-                        name: &ch_name,
-                        memo: ch_memo.as_ref(),
-                    },
-                    MangaRef::from(&manga),
-                )?;
+                let pages = if let Some(cached_pages) = cache.load_pages(&manga_key_bg, &ch_url)
+                    && !cached_pages.is_empty()
+                {
+                    if source.local_path(&cached_pages[0], &job_token).is_ok() {
+                        cached_pages
+                    } else if job_token.is_cancelled() {
+                        return Err(anyhow::anyhow!("cancelled"));
+                    } else {
+                        cache.invalidate_pages(&manga_key_bg, &ch_url);
+                        let fresh = sidecar.pages_with_memo_refresh(
+                            pkg,
+                            src_id,
+                            ChapterRef {
+                                url: &ch_url,
+                                name: &ch_name,
+                                memo: ch_memo.as_ref(),
+                            },
+                            MangaRef::from(&manga),
+                        )?;
+                        cache.save_pages(&manga_key_bg, &ch_url, &fresh);
+                        fresh
+                    }
+                } else {
+                    let fresh = sidecar.pages_with_memo_refresh(
+                        pkg,
+                        src_id,
+                        ChapterRef {
+                            url: &ch_url,
+                            name: &ch_name,
+                            memo: ch_memo.as_ref(),
+                        },
+                        MangaRef::from(&manga),
+                    )?;
+                    cache.save_pages(&manga_key_bg, &ch_url, &fresh);
+                    fresh
+                };
                 let detected = if want_auto {
                     detect_reading_mode(&source, &pages, &job_token)
                 } else {
@@ -1007,8 +1166,67 @@ impl Reader {
                             r.detected.set(detected);
                         }
                         r.status.set(NO_PAGES);
+                        if let Some(ch) = r.chapters.get(new_idx) {
+                            r.plugins.on_chapter_loaded(
+                                ch,
+                                &pages,
+                                r.content_type(),
+                                token.clone(),
+                            );
+                        }
                         r.pages.replace(pages);
                         r.render();
+                        // Best-effort preload of the next chapter (descending order: new_idx - 1).
+                        if new_idx > 0
+                            && let Some(next_ch) = r.chapters.get(new_idx - 1).cloned()
+                            && crate::ui::downloads::offline_page_paths(&manga_key, &next_ch.url)
+                                .is_none()
+                        {
+                            let preload_token = token.clone();
+                            let preload_source = r.page_source();
+                            let preload_cache = r.ctx.cache.clone();
+                            let preload_manga = r.manga.clone();
+                            let preload_manga_key = manga_key.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("reader-preload".into())
+                                .spawn(move || {
+                                    if preload_token.is_cancelled() {
+                                        return;
+                                    }
+                                    let next_pages = if let Some(cached) =
+                                        preload_cache.load_pages(&preload_manga_key, &next_ch.url)
+                                    {
+                                        cached
+                                    } else {
+                                        let Ok(fresh) =
+                                            preload_source.sidecar.pages_with_memo_refresh(
+                                                &preload_source.pkg,
+                                                &preload_source.src_id,
+                                                ChapterRef {
+                                                    url: &next_ch.url,
+                                                    name: &next_ch.name,
+                                                    memo: next_ch.memo.as_ref(),
+                                                },
+                                                MangaRef::from(&preload_manga),
+                                            )
+                                        else {
+                                            return;
+                                        };
+                                        preload_cache.save_pages(
+                                            &preload_manga_key,
+                                            &next_ch.url,
+                                            &fresh,
+                                        );
+                                        fresh
+                                    };
+                                    for page in next_pages.iter().take(3) {
+                                        if preload_token.is_cancelled() {
+                                            return;
+                                        }
+                                        let _ = preload_source.local_path(page, &preload_token);
+                                    }
+                                });
+                        }
                     }
                     Err(err) => {
                         r.status.set(LOAD_FAILED);

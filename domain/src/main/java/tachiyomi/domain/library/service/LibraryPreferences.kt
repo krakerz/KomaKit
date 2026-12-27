@@ -40,6 +40,23 @@ class LibraryPreferences(
     )
     val autoUpdateInterval: Preference<Int> = preferenceStore.getInt("pref_library_update_interval_key", 0)
 
+    /** "HH:mm" device times, only used with [AUTO_UPDATE_CUSTOM]. */
+    val autoUpdateTimes: Preference<Set<String>> = preferenceStore.getStringSet("library_update_times", emptySet())
+
+    /** ISO day numbers, "1" (Monday) to "7" (Sunday). */
+    val autoUpdateDays: Preference<Set<String>> = preferenceStore.getStringSet(
+        "library_update_days",
+        (1..7).map(Int::toString).toSet(),
+    )
+
+    val autoUpdateExact: Preference<Boolean> = preferenceStore.getBoolean("library_update_exact", false)
+
+    /** Epoch millis of the next run of the custom schedule, 0 when none is planned. */
+    val autoUpdateNextRun: Preference<Long> = preferenceStore.getLong(
+        Preference.appStateKey("library_update_next_run"),
+        0L,
+    )
+
     // KMK -->
     val showUpdatingProgressBanner: Preference<Boolean> = preferenceStore.getBoolean(
         Preference.appStateKey("pref_show_updating_progress_banner_key"),
@@ -289,6 +306,9 @@ class LibraryPreferences(
     // SY <--
 
     companion object {
+        /** Value of [autoUpdateInterval] for updates at chosen times and days. */
+        const val AUTO_UPDATE_CUSTOM = -1
+
         const val DEVICE_ONLY_ON_WIFI = "wifi"
         const val DEVICE_NETWORK_NOT_METERED = "network_not_metered"
         const val DEVICE_CHARGING = "ac"

@@ -86,11 +86,33 @@ jobs:
           cargo test
           cargo build --release
 
-      - name: Package early preview tarball
+      - name: Stage desktop bundle
         run: |
-          mkdir -p dist/komakit-desktop
+          rm -rf dist && mkdir -p dist/komakit-desktop
           cp desktop-gtk/target/release/komakit-gtk dist/komakit-desktop/
           cp -r desktop-core/build/install/desktop-core dist/komakit-desktop/desktop-core-sidecar
+          "$JAVA_HOME/bin/jlink" \
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+            --add-modules java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs \
+            --output dist/komakit-desktop/desktop-core-sidecar/jre
+          du -sh dist/komakit-desktop/desktop-core-sidecar/jre
+
+      - name: Smoke-test bundled sidecar (ping)
+        run: |
+          set -euo pipefail
+          jre="$PWD/dist/komakit-desktop/desktop-core-sidecar/jre"
+          sidecar="$PWD/dist/komakit-desktop/desktop-core-sidecar/bin/desktop-core"
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$jre/bin/java" -version
+          out="$(printf '{"id":1,"method":"ping","params":{}}\n' | \
+            env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$sidecar" sidecar)"
+          echo "$out"
+          printf '%s\n' "$out" | grep -q '"ok":true'
+          printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
+
+      - name: Package early preview tarball
+        run: |
           tar -C dist -czf komakit-desktop-linux-x86_64.tar.gz komakit-desktop
           ls -lh komakit-desktop-linux-x86_64.tar.gz
 
@@ -198,6 +220,32 @@ jobs:
           cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
           cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
 
+      - name: Bundle minimal Java 25 runtime (jlink)
+        shell: pwsh
+        run: |
+          & "$env:JAVA_HOME\bin\jlink.exe" `
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
+            --add-modules "java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs" `
+            --output "dist/komakit-desktop/desktop-core-sidecar/jre"
+          if ($LASTEXITCODE -ne 0) { throw "jlink failed with exit code $LASTEXITCODE" }
+
+      - name: Smoke-test bundled sidecar (ping)
+        shell: pwsh
+        run: |
+          $env:JAVA_HOME = ""
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Push-Location "dist/komakit-desktop/desktop-core-sidecar"
+          try {
+            $out = '{"id":1,"method":"ping","params":{}}' | & .\jre\bin\java.exe '@bin\desktop-core.args' sidecar
+            $exit = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          Write-Output $out
+          if ($exit -ne 0) { throw "Sidecar ping exited with code $exit" }
+          if (-not ($out -match '"ok"\s*:\s*true')) { throw "Sidecar ping missing ok:true: $out" }
+          if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Sidecar ping missing javaVersion 25.x: $out" }
+
       - name: Archive Windows preview zip
         shell: pwsh
         run: |
@@ -275,7 +323,7 @@ jobs:
           - Linux x86_64: `komakit-desktop-linux-x86_64.tar.gz`
           - Windows x86_64: `komakit-desktop-windows-x86_64.zip`
 
-          Both need Java 25 or newer, found through `JAVA_HOME` or `PATH`.
+          Both include a minimal Java 25 runtime (jlink) — no separate Java install needed.
           EOF
 
       - name: Draft release

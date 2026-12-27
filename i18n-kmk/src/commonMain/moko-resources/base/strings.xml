@@ -196,6 +196,25 @@
     <!-- Misc -->
     <string name="job_failed_schedule_update_check">Failed to schedule automatic library update: %s</string>
     <string name="job_failed_schedule_backup_check">Failed to schedule automatic backup: %s</string>
+    <!-- Library update schedule -->
+    <string name="update_custom">Custom</string>
+    <string name="update_schedule">Update schedule</string>
+    <string name="update_schedule_times">Times</string>
+    <string name="update_schedule_days">Days</string>
+    <string name="update_schedule_empty">No times yet. Tap Add to set one.</string>
+    <string name="update_schedule_time">Update time</string>
+    <string name="update_schedule_time_exists">That time is already in the list</string>
+    <string name="update_schedule_delete_time">Delete time</string>
+    <string name="update_schedule_delete_time_confirmation">Do you want to delete the time %s?</string>
+    <string name="update_schedule_next">Next update: %s</string>
+    <string name="update_schedule_none_planned">No update planned</string>
+    <string name="update_schedule_every_day">Every day</string>
+    <string name="update_schedule_no_days">No days selected, updates won\'t run</string>
+    <string name="update_schedule_exact">Exact time</string>
+    <string name="update_schedule_exact_on_summary">Start right at the set time. Needs the Alarms &amp; reminders permission.</string>
+    <string name="update_schedule_exact_off_summary">Updates can start up to an hour after the set time, or later while the device sleeps</string>
+    <string name="update_schedule_exact_permission">Alarms &amp; reminders permission</string>
+    <string name="update_schedule_exact_no_permission">Permission missing, updates start around the set time. Tap to allow.</string>
     <string name="label_to_be_updated">To be updated</string>
     <string name="sponsor_me">Sponsor Me</string>
     <string name="batch_add_description">Support: MangaDex, E-H, ExH, nH, 8Muses</string>

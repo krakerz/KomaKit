@@ -10,6 +10,10 @@ pub mod global_search;
 pub mod history;
 pub mod icons;
 pub mod library;
+#[allow(dead_code)]
+pub mod markdown;
+pub mod plugin_overlay;
+pub mod plugins;
 pub mod reader;
 pub mod settings;
 pub mod stats;

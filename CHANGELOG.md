@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.0] — 2026-12-27
+
+### Added
+- Custom schedule for automatic library updates: choose one or more times of day and the weekdays (Settings → Library → Automatic updates → Custom)
+- Optional "Exact time" setting that starts scheduled updates right at the set time (needs the "Alarms & reminders" permission)
+
 ## [0.6.0] — 2026-12-22
 
 ### Added

@@ -67,6 +67,8 @@ class ChildFirstUrlClassLoader(
             "kotlinx.",
             "android.",
             "androidx.",
+            "okhttp3.",
+            "okio.",
         )
     }
 }

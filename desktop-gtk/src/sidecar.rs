@@ -6,18 +6,20 @@
 
 use crate::model::{
     BrowserPurpose, BrowserSession, BrowserStatus, Challenge, ChallengeKind, ChapterItem,
-    ExtensionInfo, FetchImageReply, LocalDir, MangaItem, MangasPage, PageItem, PluginDescribeReply,
-    SidecarPing, SourceFilter, SourcePrefsReply,
+    ExtensionInfo, FetchImageReply, LocalDir, MangaItem, MangasPage, PageItem,
+    PluginClearCacheResult, PluginDescribeReply, PluginInfo, PluginManagedCallResult,
+    PluginReleaseCheck, PluginSettingsPayload, SettingValue, SidecarPing, SourceFilter,
+    SourcePrefsReply,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -26,6 +28,34 @@ const STDERR_RING_LIMIT: usize = 40;
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(90);
 /// Installs and extension/plugin loading download APKs and convert dex, so they get longer.
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+const PLUGIN_LONG_TIMEOUT: Duration = Duration::from_secs(120);
+const PLUGIN_MEDIUM_TIMEOUT: Duration = Duration::from_secs(45);
+const PLUGIN_SHORT_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[allow(dead_code)]
+pub const PLUGIN_ERR_NOT_SUPPORTED: i32 = 1;
+#[allow(dead_code)]
+pub const PLUGIN_ERR_INTERNAL: i32 = 2;
+#[allow(dead_code)]
+pub const PLUGIN_ERR_BAD_ARGS: i32 = 3;
+pub const PLUGIN_ERR_CANCELLED: i32 = 4;
+#[allow(dead_code)]
+pub const PLUGIN_ERR_FORBIDDEN: i32 = 5;
+
+/// Typed error returned by the sidecar when a `plugin.*` RPC fails with a `pluginErrorCode`.
+#[derive(Debug, Clone)]
+pub struct PluginRpcError {
+    pub code: i32,
+    pub message: String,
+}
+
+impl std::fmt::Display for PluginRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PluginRpcError {}
 
 /// A source needs a check that only the user can pass, in a browser window.
 #[derive(Debug, Clone)]
@@ -49,22 +79,54 @@ pub fn challenge_of(err: &anyhow::Error) -> Option<&Challenge> {
         .map(|c| &c.challenge)
 }
 
-/// How long a request may take before the sidecar is considered hung and killed.
+fn is_plugin_method(method: &str) -> bool {
+    method.starts_with("plugin.")
+}
+
+/// How long a request may take before it times out (non-plugin timeouts kill the sidecar).
 fn timeout_for(method: &str) -> Duration {
     match method {
-        "ext.install_url" | "ext.install" | "ext.load_dir" | "ext.load" | "plugin.describe"
-        | "plugin.call" => LONG_CALL_TIMEOUT,
+        "ext.install_url" | "ext.install" | "ext.load_dir" | "ext.load" | "plugin.describe" => {
+            LONG_CALL_TIMEOUT
+        }
+        "plugin.call" | "plugin.install_url" => PLUGIN_LONG_TIMEOUT,
+        "plugin.install"
+        | "plugin.set_enabled"
+        | "plugin.set_trust"
+        | "plugin.check_update"
+        | "plugin.uninstall" => PLUGIN_MEDIUM_TIMEOUT,
+        "plugin.list"
+        | "plugin.cancel"
+        | "plugin.settings_schema"
+        | "plugin.set_setting"
+        | "plugin.clear_cache" => PLUGIN_SHORT_TIMEOUT,
         _ => DEFAULT_CALL_TIMEOUT,
     }
 }
 
+type PendingMap = HashMap<u64, mpsc::Sender<io::Result<Value>>>;
+
 struct SidecarProcess {
-    child: Child,
-    stdin: ChildStdin,
-    /// Lines from the stdout reader thread; disconnects when the sidecar closes stdout.
-    replies: Receiver<io::Result<String>>,
-    next_id: u64,
+    child: Mutex<Child>,
+    stdin: Mutex<ChildStdin>,
+    next_id: AtomicU64,
+    pending: Arc<Mutex<PendingMap>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    dead: AtomicBool,
+}
+
+/// Returns `<sidecar_home>/jre` when a bundled Java runtime sits beside `bin/desktop-core[.args]`.
+fn bundled_jre_home(start_file: &Path) -> Option<PathBuf> {
+    let home = std::path::absolute(start_file)
+        .ok()?
+        .ancestors()
+        .nth(2)?
+        .to_path_buf();
+    let jre = home.join("jre");
+    let java = jre
+        .join("bin")
+        .join(if cfg!(windows) { "java.exe" } else { "java" });
+    java.is_file().then_some(jre)
 }
 
 impl SidecarProcess {
@@ -75,7 +137,10 @@ impl SidecarProcess {
         let mut cmd = Command::new(bin_path);
         cmd.arg("sidecar");
 
-        if std::env::var_os("JAVA_HOME").is_none()
+        #[cfg(not(windows))]
+        if let Some(jre) = bundled_jre_home(bin_path) {
+            cmd.env("JAVA_HOME", jre);
+        } else if std::env::var_os("JAVA_HOME").is_none()
             && PathBuf::from("/usr/lib/jvm/java-25-openjdk").is_dir()
         {
             cmd.env("JAVA_HOME", "/usr/lib/jvm/java-25-openjdk");
@@ -96,23 +161,53 @@ impl SidecarProcess {
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().context("sidecar stdin unavailable")?;
         let stdout = child.stdout.take().context("sidecar stdout unavailable")?;
-        let (tx, replies) = mpsc::channel();
+        let pending: Arc<Mutex<PendingMap>> = Arc::default();
+        let demux_pending = Arc::clone(&pending);
         thread::Builder::new()
             .name("sidecar-stdout".into())
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
                     let mut line = String::new();
-                    let msg = match reader.read_line(&mut line) {
+                    match reader.read_line(&mut line) {
                         Ok(0) => break,
-                        Ok(_) => Ok(line),
-                        Err(err) => Err(err),
-                    };
-                    let failed = msg.is_err();
-                    if tx.send(msg).is_err() || failed {
-                        break;
+                        Ok(_) => match serde_json::from_str::<Value>(&line) {
+                            Ok(val) => {
+                                if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                                    let tx = demux_pending
+                                        .lock()
+                                        .expect("sidecar pending lock poisoned")
+                                        .remove(&id);
+                                    if let Some(tx) = tx {
+                                        let _ = tx.send(Ok(val));
+                                    } else {
+                                        tracing::warn!(
+                                            "ignoring sidecar reply for unknown/timed-out id {id}"
+                                        );
+                                    }
+                                } else {
+                                    tracing::warn!("sidecar reply missing id: {line}");
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!("invalid JSON from sidecar: {err}: {line}");
+                            }
+                        },
+                        Err(err) => {
+                            let mut map =
+                                demux_pending.lock().expect("sidecar pending lock poisoned");
+                            for (_, tx) in map.drain() {
+                                let _ = tx.send(Err(io::Error::new(err.kind(), err.to_string())));
+                            }
+                            break;
+                        }
                     }
                 }
+                // Drop all remaining senders so waiting callers wake up with Disconnected.
+                demux_pending
+                    .lock()
+                    .expect("sidecar pending lock poisoned")
+                    .clear();
             })
             .context("spawning sidecar stdout reader")?;
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_LIMIT)));
@@ -137,12 +232,31 @@ impl SidecarProcess {
         }
 
         Ok(Self {
-            child,
-            stdin,
-            replies,
-            next_id: 1,
+            child: Mutex::new(child),
+            stdin: Mutex::new(stdin),
+            next_id: AtomicU64::new(1),
+            pending,
             stderr_tail,
+            dead: AtomicBool::new(false),
         })
+    }
+
+    fn is_dead(&self) -> bool {
+        if self.dead.load(Ordering::Acquire) {
+            return true;
+        }
+        let exited = self
+            .child
+            .lock()
+            .expect("sidecar child lock poisoned")
+            .try_wait()
+            .ok()
+            .flatten()
+            .is_some();
+        if exited {
+            self.dead.store(true, Ordering::Release);
+        }
+        exited
     }
 
     fn stderr_summary(&self) -> String {
@@ -160,18 +274,17 @@ impl SidecarProcess {
         lines.into_iter().rev().collect::<Vec<_>>().join(" | ")
     }
 
-    fn call_raw(&mut self, method: &str, params: Value) -> Result<Value> {
+    fn call_raw(&self, method: &str, params: Value) -> Result<Value> {
         self.call_raw_with_timeout(method, params, timeout_for(method))
     }
 
     fn call_raw_with_timeout(
-        &mut self,
+        &self,
         method: &str,
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let payload = json!({
             "id": id,
             "method": method,
@@ -180,27 +293,59 @@ impl SidecarProcess {
         let mut line = serde_json::to_string(&payload).context("serializing sidecar request")?;
         line.push('\n');
 
-        if let Err(err) = self
-            .stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| self.stdin.flush())
-        {
+        let (tx, rx) = mpsc::channel();
+        self.pending
+            .lock()
+            .expect("sidecar pending lock poisoned")
+            .insert(id, tx);
+
+        let write_res = {
+            let mut stdin = self.stdin.lock().expect("sidecar stdin lock poisoned");
+            stdin
+                .write_all(line.as_bytes())
+                .and_then(|()| stdin.flush())
+        };
+        if let Err(err) = write_res {
+            self.pending
+                .lock()
+                .expect("sidecar pending lock poisoned")
+                .remove(&id);
+            self.kill();
             let tail = self.stderr_summary();
             return Err(anyhow!("sidecar crashed before {method}: {err} ({tail})"));
         }
 
-        let resp_line = match self.replies.recv_timeout(timeout) {
-            Ok(Ok(line)) => line,
+        let resp = match rx.recv_timeout(timeout) {
+            Ok(Ok(val)) => val,
             Ok(Err(err)) => {
+                self.kill();
                 let tail = self.stderr_summary();
                 bail!("reading sidecar reply for {method}: {err}. {tail}");
             }
             Err(RecvTimeoutError::Disconnected) => {
-                let status = self.child.try_wait().ok().flatten();
+                self.dead.store(true, Ordering::Release);
+                let status = self
+                    .child
+                    .lock()
+                    .expect("sidecar child lock poisoned")
+                    .try_wait()
+                    .ok()
+                    .flatten();
                 let tail = self.stderr_summary();
                 bail!("JVM sidecar exited unexpectedly ({status:?}) during {method}. {tail}");
             }
             Err(RecvTimeoutError::Timeout) => {
+                self.pending
+                    .lock()
+                    .expect("sidecar pending lock poisoned")
+                    .remove(&id);
+                if is_plugin_method(method) {
+                    let tail = self.stderr_summary();
+                    bail!(
+                        "plugin call timed out after {}s during {method}. {tail}",
+                        timeout.as_secs()
+                    );
+                }
                 self.kill();
                 let tail = self.stderr_summary();
                 bail!(
@@ -210,14 +355,6 @@ impl SidecarProcess {
             }
         };
 
-        let resp: Value = serde_json::from_str(&resp_line)
-            .with_context(|| format!("invalid JSON from sidecar for {method}: {resp_line}"))?;
-        if resp.get("id").and_then(Value::as_u64) != Some(id) {
-            self.kill();
-            bail!(
-                "sidecar reply id mismatch during {method} (expected {id}); restarting it: {resp_line}"
-            );
-        }
         let ok = resp.get("ok").and_then(Value::as_bool).unwrap_or(false);
         if !ok {
             let msg = resp
@@ -234,25 +371,32 @@ impl SidecarProcess {
                 }
                 .into());
             }
+            if let Some(code) = resp.get("pluginErrorCode").and_then(Value::as_i64) {
+                return Err(PluginRpcError {
+                    code: code as i32,
+                    message: msg.to_owned(),
+                }
+                .into());
+            }
             bail!("{msg}");
         }
         Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
-}
 
-impl SidecarProcess {
-    fn kill(&mut self) {
+    fn kill(&self) {
+        self.dead.store(true, Ordering::Release);
+        let mut child = self.child.lock().expect("sidecar child lock poisoned");
         // Ends the sidecar's browser as well; on Unix a watchdog process does that.
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             let _ = Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -385,7 +529,7 @@ pub struct ChapterRef<'a> {
 #[derive(Clone)]
 pub struct SidecarClient {
     bin_path: PathBuf,
-    inner: Arc<Mutex<Option<SidecarProcess>>>,
+    inner: Arc<Mutex<Option<Arc<SidecarProcess>>>>,
     gate: Arc<Gate>,
     spawns: Arc<AtomicU64>,
     /// Set when a process died or was killed after a failed request, until the next spawn.
@@ -449,10 +593,40 @@ impl SidecarClient {
     pub fn restart(&self) -> Result<SidecarPing> {
         {
             let _turn = self.gate.acquire(Priority::User);
-            let mut guard = self.inner.lock().expect("sidecar lock poisoned");
-            *guard = None;
+            let old = self.inner.lock().expect("sidecar lock poisoned").take();
+            if let Some(proc) = old {
+                proc.kill();
+            }
         }
         self.ping()
+    }
+
+    fn ensure_process(&self) -> Result<Arc<SidecarProcess>> {
+        let mut guard = self.inner.lock().expect("sidecar lock poisoned");
+        if let Some(proc) = guard.as_ref()
+            && !proc.is_dead()
+        {
+            return Ok(Arc::clone(proc));
+        }
+        if !self.bin_path.is_file() {
+            bail!(
+                "desktop-core sidecar not found at {}. Run: ./gradlew :desktop-core:installDist",
+                self.bin_path.display()
+            );
+        }
+        let proc = Arc::new(SidecarProcess::spawn(&self.bin_path)?);
+        *guard = Some(Arc::clone(&proc));
+        self.lost.store(false, Ordering::Release);
+        self.spawns.fetch_add(1, Ordering::AcqRel);
+        Ok(proc)
+    }
+
+    fn evict_process(&self, proc: &Arc<SidecarProcess>) {
+        let mut guard = self.inner.lock().expect("sidecar lock poisoned");
+        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, proc)) {
+            *guard = None;
+            self.lost.store(true, Ordering::Release);
+        }
     }
 
     fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
@@ -460,34 +634,28 @@ impl SidecarClient {
         self.call_admitted(method, params)
     }
 
-    /// Sends one request. The caller must hold the gate.
+    /// Calls a `plugin.*` RPC without holding `self.gate` so plugin work runs concurrently.
+    fn call_plugin<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
+        self.call_admitted(method, params)
+    }
+
+    /// Sends one request without holding `self.inner` while waiting for the reply.
     fn call_admitted<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
-        let mut guard = self.inner.lock().expect("sidecar lock poisoned");
-        if guard.is_none() {
-            if !self.bin_path.is_file() {
-                bail!(
-                    "desktop-core sidecar not found at {}. Run: ./gradlew :desktop-core:installDist",
-                    self.bin_path.display()
-                );
-            }
-            *guard = Some(SidecarProcess::spawn(&self.bin_path)?);
-            self.lost.store(false, Ordering::Release);
-            self.spawns.fetch_add(1, Ordering::AcqRel);
-        }
-        let proc = guard.as_mut().expect("sidecar initialized");
+        let proc = self.ensure_process()?;
         let val = match proc.call_raw(method, params) {
             Ok(v) => v,
             Err(err) => {
                 // Drop dead sidecar if it exited/crashed so the next call recovers cleanly.
-                if proc.child.try_wait().ok().flatten().is_some()
-                    || err.to_string().contains("exited unexpectedly")
-                    || err.to_string().contains("sidecar crashed")
-                    || err.to_string().contains("reading sidecar reply")
-                    || err.to_string().contains("timed out")
-                    || err.to_string().contains("id mismatch")
+                let plugin_timeout =
+                    is_plugin_method(method) && err.to_string().contains("plugin call timed out");
+                if !plugin_timeout
+                    && (proc.is_dead()
+                        || err.to_string().contains("exited unexpectedly")
+                        || err.to_string().contains("sidecar crashed")
+                        || err.to_string().contains("reading sidecar reply")
+                        || err.to_string().contains("timed out"))
                 {
-                    *guard = None;
-                    self.lost.store(true, Ordering::Release);
+                    self.evict_process(&proc);
                 }
                 return Err(err);
             }
@@ -781,8 +949,9 @@ impl SidecarClient {
         self.call_admitted("ext.fetch_image", params)
     }
 
+    #[allow(dead_code)]
     pub fn plugin_describe(&self, apk_path: &str) -> Result<PluginDescribeReply> {
-        self.call("plugin.describe", json!({ "apkPath": apk_path }))
+        self.call_plugin("plugin.describe", json!({ "apkPath": apk_path }))
     }
 
     #[allow(dead_code)]
@@ -801,7 +970,107 @@ impl SidecarClient {
         if let Some(p) = image_path {
             params["imagePath"] = json!(p);
         }
-        self.call("plugin.call", params)
+        self.call_plugin("plugin.call", params)
+    }
+
+    pub fn plugin_list(&self) -> Result<Vec<PluginInfo>> {
+        self.call_plugin("plugin.list", json!({}))
+    }
+
+    pub fn plugin_install(&self, apk_path: &Path) -> Result<PluginInfo> {
+        self.call_plugin(
+            "plugin.install",
+            json!({ "apkPath": apk_path.display().to_string() }),
+        )
+    }
+
+    pub fn plugin_install_url(&self, package_name: &str, url: &str) -> Result<PluginInfo> {
+        self.call_plugin(
+            "plugin.install_url",
+            json!({ "packageName": package_name, "url": url }),
+        )
+    }
+
+    pub fn plugin_uninstall(&self, package_name: &str) -> Result<bool> {
+        self.call_plugin("plugin.uninstall", json!({ "packageName": package_name }))
+    }
+
+    pub fn plugin_set_trust(&self, package_name: &str, trusted: bool) -> Result<PluginInfo> {
+        self.call_plugin(
+            "plugin.set_trust",
+            json!({ "packageName": package_name, "trusted": trusted }),
+        )
+    }
+
+    pub fn plugin_set_enabled(&self, package_name: &str, enabled: bool) -> Result<PluginInfo> {
+        self.call_plugin(
+            "plugin.set_enabled",
+            json!({ "packageName": package_name, "enabled": enabled }),
+        )
+    }
+
+    pub fn plugin_settings_schema(&self, package_name: &str) -> Result<PluginSettingsPayload> {
+        self.call_plugin(
+            "plugin.settings_schema",
+            json!({ "packageName": package_name }),
+        )
+    }
+
+    pub fn plugin_set_setting(
+        &self,
+        package_name: &str,
+        key: &str,
+        value: &SettingValue,
+    ) -> Result<BTreeMap<String, SettingValue>> {
+        self.call_plugin(
+            "plugin.set_setting",
+            json!({ "packageName": package_name, "key": key, "value": value }),
+        )
+    }
+
+    pub fn plugin_clear_cache(&self, package_name: Option<&str>) -> Result<PluginClearCacheResult> {
+        let params = match package_name {
+            Some(pkg) => json!({ "packageName": pkg }),
+            None => json!({}),
+        };
+        self.call_plugin("plugin.clear_cache", params)
+    }
+
+    pub fn plugin_check_update(&self, package_name: &str) -> Result<PluginReleaseCheck> {
+        self.call_plugin(
+            "plugin.check_update",
+            json!({ "packageName": package_name }),
+        )
+    }
+
+    pub fn plugin_call_managed(
+        &self,
+        package_name: &str,
+        method: &str,
+        args_json: &str,
+        image_path: Option<&Path>,
+        call_id: Option<&str>,
+    ) -> Result<PluginManagedCallResult> {
+        let mut params = json!({
+            "packageName": package_name,
+            "method": method,
+            "argsJson": args_json,
+        });
+        if let Some(path) = image_path {
+            params["imagePath"] = json!(path.display().to_string());
+        }
+        if let Some(id) = call_id {
+            params["callId"] = json!(id);
+        }
+        self.call_plugin("plugin.call", params)
+    }
+
+    pub fn plugin_cancel(&self, package_name: &str, call_id: &str) -> Result<()> {
+        let _: Value = self.call_plugin(
+            "plugin.cancel",
+            json!({ "packageName": package_name, "callId": call_id }),
+        )?;
+        Ok(())
     }
 
     pub fn clear_cache(&self) -> Result<Value> {
@@ -868,10 +1137,15 @@ fn java_command(start_file: &Path) -> Result<Command> {
     let rel = start_file
         .strip_prefix(home)
         .context("sidecar args file outside home")?;
-    let java = std::env::var_os("JAVA_HOME").map_or_else(
-        || PathBuf::from("java.exe"),
-        |jdk| PathBuf::from(jdk).join(r"bin\java.exe"),
-    );
+    let bundled = home.join(r"jre\bin\java.exe");
+    let java = if bundled.is_file() {
+        bundled
+    } else {
+        std::env::var_os("JAVA_HOME").map_or_else(
+            || PathBuf::from("java.exe"),
+            |jdk| PathBuf::from(jdk).join(r"bin\java.exe"),
+        )
+    };
     let mut cmd = Command::new(java);
     cmd.current_dir(home)
         .arg(format!("@{}", rel.display()))
@@ -962,13 +1236,20 @@ mod tests {
 
     #[test]
     fn silent_sidecar_times_out_and_is_killed() {
-        let mut proc = fake_sidecar("cat >/dev/null");
+        let proc = fake_sidecar("cat >/dev/null");
         let err = proc
             .call_raw_with_timeout("ping", json!({}), Duration::from_millis(200))
             .expect_err("must time out");
         let msg = err.to_string();
         assert!(msg.contains("timed out") && msg.contains("ping"), "{msg}");
-        assert!(proc.child.try_wait().expect("try_wait").is_some());
+        assert!(
+            proc.child
+                .lock()
+                .expect("child lock")
+                .try_wait()
+                .expect("try_wait")
+                .is_some()
+        );
     }
 
     #[test]
@@ -983,23 +1264,92 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_reply_id_is_an_error() {
-        let mut proc =
-            fake_sidecar(r#"read l; echo '{"id":99,"ok":true,"result":1}'; cat >/dev/null"#);
-        let err = proc
+    fn unknown_reply_id_is_ignored_while_matching_id_succeeds() {
+        let proc = fake_sidecar(
+            r#"read l; echo '{"id":99,"ok":true,"result":1}'; echo '{"id":1,"ok":true,"result":7}'; cat >/dev/null"#,
+        );
+        let v = proc
             .call_raw_with_timeout("ping", json!({}), Duration::from_secs(5))
-            .expect_err("must reject");
-        assert!(err.to_string().contains("id mismatch"), "{err}");
+            .expect("matching reply");
+        assert_eq!(v, json!(7));
     }
 
     #[test]
     fn matching_reply_id_returns_result() {
-        let mut proc =
-            fake_sidecar(r#"read l; echo '{"id":1,"ok":true,"result":7}'; cat >/dev/null"#);
+        let proc = fake_sidecar(r#"read l; echo '{"id":1,"ok":true,"result":7}'; cat >/dev/null"#);
         let v = proc
             .call_raw_with_timeout("ping", json!({}), Duration::from_secs(5))
             .expect("reply");
         assert_eq!(v, json!(7));
+    }
+
+    #[test]
+    fn concurrent_plugin_calls_demux_out_of_order() {
+        let proc = Arc::new(fake_sidecar(
+            r#"
+read l1
+(sleep 0.15; echo '{"id":1,"ok":true,"result":"slow"}') &
+read l2
+echo '{"id":2,"ok":true,"result":"fast"}'
+wait
+cat >/dev/null
+"#,
+        ));
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let t1 = {
+            let proc = Arc::clone(&proc);
+            let finished = Arc::clone(&finished);
+            thread::spawn(move || {
+                let v = proc
+                    .call_raw_with_timeout("plugin.call", json!({}), Duration::from_secs(5))
+                    .expect("slow call");
+                finished.lock().expect("finished").push(v);
+            })
+        };
+        // Give thread 1 a moment to send id 1 first.
+        thread::sleep(Duration::from_millis(25));
+        let t2 = {
+            let proc = Arc::clone(&proc);
+            let finished = Arc::clone(&finished);
+            thread::spawn(move || {
+                let v = proc
+                    .call_raw_with_timeout("plugin.list", json!({}), Duration::from_secs(5))
+                    .expect("fast call");
+                finished.lock().expect("finished").push(v);
+            })
+        };
+        t1.join().expect("join t1");
+        t2.join().expect("join t2");
+        assert_eq!(
+            *finished.lock().expect("finished"),
+            vec![json!("fast"), json!("slow")]
+        );
+        assert!(!proc.is_dead());
+    }
+
+    #[test]
+    fn plugin_error_code_deserializes_to_plugin_rpc_error() {
+        let proc = fake_sidecar(
+            r#"read l; echo '{"id":1,"ok":false,"error":"cancelled by user","pluginErrorCode":4}'; cat >/dev/null"#,
+        );
+        let err = proc
+            .call_raw_with_timeout("plugin.call", json!({}), Duration::from_secs(5))
+            .expect_err("plugin rpc error");
+        let rpc = err
+            .downcast_ref::<PluginRpcError>()
+            .expect("downcast PluginRpcError");
+        assert_eq!(rpc.code, PLUGIN_ERR_CANCELLED);
+        assert_eq!(rpc.message, "cancelled by user");
+    }
+
+    #[test]
+    fn plugin_timeout_does_not_kill_sidecar() {
+        let proc = fake_sidecar("cat >/dev/null");
+        let err = proc
+            .call_raw_with_timeout("plugin.call", json!({}), Duration::from_millis(120))
+            .expect_err("plugin call must time out");
+        assert!(err.to_string().contains("plugin call timed out"), "{err}");
+        assert!(!proc.is_dead());
     }
 
     fn wait_for_user_waiter(gate: &Gate) {
@@ -1166,7 +1516,7 @@ mod tests {
 
     #[test]
     fn challenge_reply_is_downcastable_also_through_context() {
-        let mut proc = fake_sidecar(
+        let proc = fake_sidecar(
             r#"read l; echo '{"id":1,"ok":false,"error":"Challenge required","challenge":{"url":"https://example.com/a","host":"example.com","kind":"cloudflare"}}'; cat >/dev/null"#,
         );
         let err = proc
@@ -1184,7 +1534,7 @@ mod tests {
 
     #[test]
     fn plain_error_reply_has_no_challenge() {
-        let mut proc =
+        let proc =
             fake_sidecar(r#"read l; echo '{"id":1,"ok":false,"error":"boom"}'; cat >/dev/null"#);
         let err = proc
             .call_raw_with_timeout("ext.popular", json!({}), Duration::from_secs(5))
@@ -1212,5 +1562,27 @@ mod tests {
         )
         .expect_err("fails with challenge");
         assert!(challenge_of(&err).is_some());
+    }
+
+    #[test]
+    fn bundled_jre_home_detects_adjacent_jre() {
+        let root = std::env::temp_dir().join(format!("komakit_jre_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin_dir = root.join("sidecar").join("bin");
+        let start_file = bin_dir.join(SIDECAR_START);
+        std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+        std::fs::write(&start_file, b"").expect("create start file");
+
+        assert_eq!(bundled_jre_home(&start_file), None);
+
+        let jre_bin = root.join("sidecar").join("jre").join("bin");
+        std::fs::create_dir_all(&jre_bin).expect("create jre bin dir");
+        let java_bin = jre_bin.join(if cfg!(windows) { "java.exe" } else { "java" });
+        std::fs::write(&java_bin, b"").expect("create java binary");
+
+        let expected = std::path::absolute(root.join("sidecar").join("jre")).expect("abs jre");
+        assert_eq!(bundled_jre_home(&start_file), Some(expected));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

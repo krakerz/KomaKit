@@ -1,6 +1,7 @@
 //! KomaKit Desktop — native Rust GTK4/Libadwaita frontend over a crash-isolated JVM sidecar.
 
 mod app;
+mod cache;
 mod model;
 mod repos;
 mod sidecar;
@@ -25,10 +26,16 @@ use crate::ui::updates::build_updates_view;
 use gtk4::gdk;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use std::cell::RefCell;
+use libadwaita::prelude::AdwApplicationWindowExt;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const APP_ID: &str = "rie_zel.komakit.desktop";
+
+/// Up to this window width the sidebar is a page of its own instead of a column.
+const SIDEBAR_COLLAPSE_WIDTH: f64 = 700.0;
+/// Up to this window width the list and the details/reader pane don't fit side by side.
+const SINGLE_PANE_WIDTH: f64 = 1060.0;
 
 fn main() -> gtk4::glib::ExitCode {
     tracing_subscriber::fmt()
@@ -58,6 +65,7 @@ fn build_ui(app: &adw::Application) {
     let home = default_home_dir();
     ui::icons::install(&home);
     let store = StateStore::new(&home);
+    let cache = crate::cache::DesktopCache::new(&home);
     let (initial, recovery) = store.load();
     let sidecar = SidecarClient::new(initial.prefs.sidecar_cmd.clone());
 
@@ -73,6 +81,9 @@ fn build_ui(app: &adw::Application) {
         .title("KomaKit")
         .default_width(1280)
         .default_height(820)
+        // Breakpoints need a minimum size; the reader's narrow layout sets the width.
+        .width_request(400)
+        .height_request(320)
         .content(&toast_overlay)
         .build();
 
@@ -141,6 +152,7 @@ fn build_ui(app: &adw::Application) {
     let browser_banner = adw::Banner::new("");
     let ctx = AppCtx {
         store,
+        cache,
         data: Rc::new(RefCell::new(initial)),
         sidecar: Rc::new(RefCell::new(sidecar)),
         extensions: Rc::new(RefCell::new(Vec::new())),
@@ -246,8 +258,30 @@ fn build_ui(app: &adw::Application) {
         .content(&adw::NavigationPage::new(&content_tv, "Library"))
         .min_sidebar_width(200.0)
         .max_sidebar_width(240.0)
+        // Shrinking the window keeps the open view in sight, not the sidebar.
+        .show_content(true)
         .build();
     toast_overlay.set_child(Some(&split));
+    let pinned_row = Rc::new(RefCell::new(None));
+    let single_pane = add_breakpoints(
+        &window,
+        &split,
+        &nav_list,
+        &pinned_row,
+        &content_stack,
+        &right_stack,
+    );
+    // Brings the chosen view to the front when the sidebar or the right pane covers it.
+    let reveal_content = {
+        let ctx = ctx.clone();
+        let split = split.clone();
+        move || {
+            if single_pane.get() && ctx.right_stack.get_visible() {
+                ctx.close_right_pane();
+            }
+            split.set_show_content(true);
+        }
+    };
 
     // Wire callbacks
     {
@@ -258,10 +292,17 @@ fn build_ui(app: &adw::Application) {
         let dl_refresh = Rc::clone(&downloads.refresh);
         let ext_refresh = Rc::clone(&extensions.refresh);
         let stats_refresh = Rc::clone(&stats.refresh);
-        nav_list.connect_row_selected(move |_, row| {
+        nav_list.connect_row_selected(move |list, row| {
             let Some(row) = row else {
                 return;
             };
+            let pinned = pinned_row.borrow().clone();
+            if let Some(pinned) = pinned {
+                if *row != pinned {
+                    list.select_row(Some(&pinned));
+                }
+                return;
+            }
             let idx = row.index() as usize;
             if let Some((name, label, _)) = items.get(idx) {
                 stack.set_visible_child_name(name);
@@ -277,6 +318,10 @@ fn build_ui(app: &adw::Application) {
                 }
             }
         });
+        nav_list.connect_row_activated({
+            let reveal_content = reveal_content.clone();
+            move |_, _| reveal_content()
+        });
         *ctx.navigate_cb.borrow_mut() = Some(Box::new(move |route| {
             let target = match route {
                 Route::Browse => "browse",
@@ -288,6 +333,7 @@ fn build_ui(app: &adw::Application) {
                 && let Some(row) = nav.row_at_index(idx as i32)
             {
                 nav.select_row(Some(&row));
+                reveal_content();
             }
         }));
     }
@@ -338,12 +384,80 @@ fn build_ui(app: &adw::Application) {
     }
 }
 
+/// Adapts the window to narrow widths: first the right pane takes the list's place, then the
+/// sidebar becomes its own page. The returned flag is set while only one pane is shown;
+/// `pinned_row` holds the selected row during a layout change, when GTK moves the focus and
+/// would select another one.
+fn add_breakpoints(
+    window: &adw::ApplicationWindow,
+    split: &adw::NavigationSplitView,
+    nav_list: &gtk4::ListBox,
+    pinned_row: &Rc<RefCell<Option<gtk4::ListBoxRow>>>,
+    content_stack: &gtk4::Stack,
+    right_stack: &gtk4::Stack,
+) -> Rc<Cell<bool>> {
+    let single_pane = Rc::new(Cell::new(false));
+    let sync = {
+        let single_pane = Rc::clone(&single_pane);
+        let content_stack = content_stack.clone();
+        move |right: &gtk4::Stack| {
+            content_stack.set_visible(!(single_pane.get() && right.get_visible()));
+        }
+    };
+    right_stack.connect_visible_notify(sync.clone());
+
+    // The last matching breakpoint wins, so the narrowest comes last.
+    for (width, collapse) in [(SINGLE_PANE_WIDTH, false), (SIDEBAR_COLLAPSE_WIDTH, true)] {
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            width,
+            adw::LengthUnit::Px,
+        ));
+        let set_narrow = {
+            let split = split.clone();
+            let nav_list = nav_list.clone();
+            let pinned_row = Rc::clone(pinned_row);
+            let single_pane = Rc::clone(&single_pane);
+            let right_stack = right_stack.clone();
+            let sync = sync.clone();
+            move |narrow: bool| {
+                if pinned_row.borrow().is_none() {
+                    pinned_row.replace(nav_list.selected_row());
+                    // The focus moves within the next frames.
+                    let pinned_row = Rc::clone(&pinned_row);
+                    let frames = Cell::new(0);
+                    split.add_tick_callback(move |_, _| {
+                        frames.set(frames.get() + 1);
+                        if frames.get() < 6 {
+                            return gtk4::glib::ControlFlow::Continue;
+                        }
+                        pinned_row.replace(None);
+                        gtk4::glib::ControlFlow::Break
+                    });
+                }
+                single_pane.set(narrow);
+                sync(&right_stack);
+                if collapse {
+                    split.set_collapsed(narrow);
+                }
+            }
+        };
+        breakpoint.connect_apply({
+            let set_narrow = set_narrow.clone();
+            move |_| set_narrow(true)
+        });
+        breakpoint.connect_unapply(move |_| set_narrow(false));
+        window.add_breakpoint(breakpoint);
+    }
+    single_pane
+}
+
 /// Moves the divider so neither side of the split is narrower than it can be, when both can fit.
 fn fit_panes(paned: &gtk4::Paned) {
     let (Some(start), Some(end)) = (paned.start_child(), paned.end_child()) else {
         return;
     };
-    if !end.is_visible() {
+    if !start.get_visible() || !end.is_visible() {
         return;
     }
     let min_width = |widget: &gtk4::Widget| widget.measure(gtk4::Orientation::Horizontal, -1).0;

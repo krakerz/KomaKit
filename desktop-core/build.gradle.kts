@@ -52,6 +52,7 @@ sourceSets {
 }
 
 dependencies {
+    implementation(project(":plugin-contract"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.serialization.jsonOkio)

@@ -117,6 +117,7 @@ internal fun PreferenceItem(
                             }
                         }
                     },
+                    onReselect = item.internalOnReselected,
                 )
             }
             is Preference.PreferenceItem.BasicListPreference -> {
