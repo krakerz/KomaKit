@@ -28,7 +28,18 @@ type RenderFn = Rc<dyn Fn()>;
 const SLIDER_DEBOUNCE_MS: u64 = 200;
 
 /// Builds the Plugins manager view shown in the Browse -> Plugins tab.
-#[must_use]
+fn sync_plugins_update_badge(
+    ctx: &AppCtx,
+    updates_cache: &RefCell<BTreeMap<String, PluginReleaseCheck>>,
+) {
+    let available = updates_cache
+        .borrow()
+        .values()
+        .filter(|c| c.has_update)
+        .count();
+    ctx.set_plugins_update_count(available);
+}
+
 pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     root.set_margin_start(16);
@@ -38,7 +49,7 @@ pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
 
     let install_btn = gtk4::Button::builder()
         .label("Install Plugin APK…")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     let check_updates_btn = gtk4::Button::new();
     let check_content = adw::ButtonContent::builder()
@@ -55,7 +66,7 @@ pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
     root.append(&bar);
 
     let list = gtk4::ListBox::new();
-    list.add_css_class("boxed-list");
+    list.add_css_class("kk-flat-list");
     list.set_selection_mode(gtk4::SelectionMode::None);
     root.append(&list);
 
@@ -240,6 +251,7 @@ pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
                                     cache.insert(pkg, check);
                                 }
                             }
+                            sync_plugins_update_badge(&ctx_d, &updates_cache);
                             render();
                             if !errors.is_empty() {
                                 ctx_d.toast(&format!("Update check errors: {}", errors.join("; ")));
@@ -308,6 +320,7 @@ fn build_plugin_row(
     let row = gtk4::ListBoxRow::builder()
         .activatable(false)
         .selectable(false)
+        .css_classes(["kk-flat-row"])
         .build();
 
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -331,6 +344,7 @@ fn build_plugin_row(
     let version_label = gtk4::Label::new(Some(&version_text));
     version_label.add_css_class("dim-label");
     version_label.add_css_class("caption");
+    version_label.add_css_class("kk-tnum");
     version_label.set_valign(gtk4::Align::Center);
     title_line.append(&version_label);
 
@@ -465,7 +479,7 @@ fn build_plugin_row(
             .build();
         for cap in &plugin.capabilities {
             let pill = gtk4::Label::new(Some(capability_label(cap)));
-            pill.add_css_class("badge-pill");
+            pill.add_css_class("kk-tag");
             pill.set_halign(gtk4::Align::Start);
             let child = gtk4::FlowBoxChild::builder()
                 .child(&pill)
@@ -510,7 +524,7 @@ fn build_plugin_row(
             .label("Trust…")
             .build();
         trust_btn.set_child(Some(&content));
-        trust_btn.add_css_class("suggested-action");
+        trust_btn.add_css_class("kk-cta");
         let ctx_c = ctx.clone();
         let plugin_c = plugin.clone();
         let refresh_slot = Rc::clone(refresh_slot);
@@ -543,7 +557,7 @@ fn build_plugin_row(
         let ctx_c = ctx.clone();
         let plugin_c = plugin.clone();
         settings_btn.connect_clicked(move |_| {
-            open_plugin_settings_dialog(&ctx_c, &plugin_c);
+            show_plugin_settings_pane(&ctx_c, &plugin_c);
         });
         actions.push(settings_btn.upcast());
     }
@@ -559,7 +573,7 @@ fn build_plugin_row(
             .label(&label_text)
             .build();
         update_btn.set_child(Some(&content));
-        update_btn.add_css_class("suggested-action");
+        update_btn.add_css_class("kk-cta");
         let ctx_c = ctx.clone();
         let pkg = plugin.package_name.clone();
         let updates_cache = Rc::clone(updates_cache);
@@ -586,6 +600,7 @@ fn build_plugin_row(
                 move |res| match res {
                     Ok(updated) => {
                         updates_cache.borrow_mut().remove(&pkg_rm);
+                        sync_plugins_update_badge(&ctx_done, &updates_cache);
                         ctx_done.toast(&format!(
                             "Updated {} to v{}",
                             updated.name, updated.version_name
@@ -618,6 +633,7 @@ fn build_plugin_row(
             if let Some(check) = cached.clone() {
                 let updates_cache = Rc::clone(&updates_cache);
                 let refresh_slot = Rc::clone(&refresh_slot);
+                let ctx_cb = ctx_c.clone();
                 let pkg = plugin_c.package_name.clone();
                 open_changelog_dialog(
                     &ctx_c,
@@ -625,6 +641,7 @@ fn build_plugin_row(
                     check,
                     Rc::new(move || {
                         updates_cache.borrow_mut().remove(&pkg);
+                        sync_plugins_update_badge(&ctx_cb, &updates_cache);
                         if let Some(refresh) = refresh_slot.borrow().as_ref() {
                             refresh();
                         }
@@ -649,15 +666,18 @@ fn build_plugin_row(
                             updates_cache
                                 .borrow_mut()
                                 .insert(plugin_done.package_name.clone(), check.clone());
+                            sync_plugins_update_badge(&ctx_done, &updates_cache);
                             let pkg_rm = plugin_done.package_name.clone();
                             let updates_cache = Rc::clone(&updates_cache);
                             let refresh_slot = Rc::clone(&refresh_slot);
+                            let ctx_cb = ctx_done.clone();
                             open_changelog_dialog(
                                 &ctx_done,
                                 &plugin_done,
                                 check,
                                 Rc::new(move || {
                                     updates_cache.borrow_mut().remove(&pkg_rm);
+                                    sync_plugins_update_badge(&ctx_cb, &updates_cache);
                                     if let Some(refresh) = refresh_slot.borrow().as_ref() {
                                         refresh();
                                     }
@@ -721,6 +741,7 @@ fn build_plugin_row(
                             }
                             ctx_done.persist();
                             updates_cache.borrow_mut().remove(&pkg_rm);
+                            sync_plugins_update_badge(&ctx_done, &updates_cache);
                             ctx_done.toast("Plugin uninstalled");
                             if let Some(refresh) = refresh_slot.borrow().as_ref() {
                                 refresh();
@@ -751,7 +772,8 @@ fn build_status_pill(plugin: &PluginInfo) -> gtk4::Label {
         ("Untrusted", Some("warning"))
     };
     let pill = gtk4::Label::new(Some(label));
-    pill.add_css_class("badge-pill");
+    pill.add_css_class("kk-tag");
+    pill.add_css_class("kk-tnum");
     if let Some(class) = extra_class {
         pill.add_css_class(class);
     }
@@ -795,17 +817,19 @@ pub fn open_trust_dialog(ctx: &AppCtx, plugin: &PluginInfo, on_done: RefreshFn) 
     meta_group.add(
         &adw::ActionRow::builder()
             .title("Plugin")
-            .subtitle(glib::markup_escape_text(&format!(
+            .subtitle(format!(
                 "{} ({})",
                 plugin.name,
                 plugin_version_label(plugin)
-            )))
+            ))
+            .use_markup(false)
             .build(),
     );
     meta_group.add(
         &adw::ActionRow::builder()
             .title("Package")
-            .subtitle(glib::markup_escape_text(&plugin.package_name))
+            .subtitle(&plugin.package_name)
+            .use_markup(false)
             .build(),
     );
     body.append(&meta_group);
@@ -878,8 +902,9 @@ pub fn open_trust_dialog(ctx: &AppCtx, plugin: &PluginInfo, on_done: RefreshFn) 
         for cap in &plugin.capabilities {
             cap_group.add(
                 &adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(capability_label(cap)))
-                    .subtitle(glib::markup_escape_text(capability_description(cap)))
+                    .title(capability_label(cap))
+                    .subtitle(capability_description(cap))
+                    .use_markup(false)
                     .build(),
             );
         }
@@ -909,7 +934,7 @@ pub fn open_trust_dialog(ctx: &AppCtx, plugin: &PluginInfo, on_done: RefreshFn) 
     let cancel_btn = gtk4::Button::builder().label("Cancel").build();
     let trust_btn = gtk4::Button::builder()
         .label("Trust Plugin")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     footer.append(&cancel_btn);
     footer.append(&trust_btn);
@@ -1058,7 +1083,7 @@ fn open_changelog_dialog(
 
         let update_btn = gtk4::Button::builder()
             .label(format!("Update to v{}", check.latest_version))
-            .css_classes(["suggested-action"])
+            .css_classes(["kk-cta"])
             .build();
         let ctx_c = ctx.clone();
         let pkg = plugin.package_name.clone();
@@ -1101,25 +1126,41 @@ fn open_changelog_dialog(
     dlg.present(Some(&ctx.window));
 }
 
-fn open_plugin_settings_dialog(ctx: &AppCtx, plugin: &PluginInfo) {
-    let dlg = adw::Dialog::builder()
-        .title(format!("{} Settings", plugin.name))
-        .content_width(560)
-        .content_height(580)
-        .build();
-
+fn show_plugin_settings_pane(ctx: &AppCtx, plugin: &PluginInfo) {
     let tv = adw::ToolbarView::new();
-    tv.add_top_bar(&adw::HeaderBar::new());
+    tv.set_hexpand(true);
+    tv.set_vexpand(true);
+
+    let header = adw::HeaderBar::new();
+    header.add_css_class("kk-headerbar");
+    header.set_show_back_button(false);
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        &format!("{} Settings", plugin.name),
+        &plugin.package_name,
+    )));
+    let close_btn = gtk4::Button::builder()
+        .icon_name("kk-close-symbolic")
+        .css_classes(["flat"])
+        .tooltip_text("Close plugin settings")
+        .build();
+    {
+        let ctx_cl = ctx.clone();
+        close_btn.connect_clicked(move |_| ctx_cl.close_right_pane());
+    }
+    header.pack_end(&close_btn);
+    tv.add_top_bar(&header);
 
     let scroller = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
         .vexpand(true)
         .build();
-    let clamp = adw::Clamp::builder().maximum_size(520).build();
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
-    body.set_margin_start(16);
-    body.set_margin_end(16);
+    body.set_hexpand(true);
+    body.set_margin_start(20);
+    body.set_margin_end(20);
     body.set_margin_top(12);
     body.set_margin_bottom(16);
 
@@ -1127,7 +1168,7 @@ fn open_plugin_settings_dialog(ctx: &AppCtx, plugin: &PluginInfo) {
     body.append(&remote_box);
 
     let pending_text_saves: Rc<RefCell<Vec<PendingTextSave>>> = Rc::new(RefCell::new(Vec::new()));
-    dlg.connect_closed({
+    tv.connect_unmap({
         let pending_text_saves = Rc::clone(&pending_text_saves);
         move |_| {
             let savers = pending_text_saves.borrow().clone();
@@ -1143,10 +1184,8 @@ fn open_plugin_settings_dialog(ctx: &AppCtx, plugin: &PluginInfo) {
 
     body.append(&build_plugin_cache_group(ctx, &plugin.package_name));
 
-    clamp.set_child(Some(&body));
-    scroller.set_child(Some(&clamp));
+    scroller.set_child(Some(&body));
     tv.set_content(Some(&scroller));
-    dlg.set_child(Some(&tv));
 
     if plugin.has_capability("settings") {
         let load_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
@@ -1213,7 +1252,7 @@ fn open_plugin_settings_dialog(ctx: &AppCtx, plugin: &PluginInfo) {
         load_schema();
     }
 
-    dlg.present(Some(&ctx.window));
+    ctx.show_details_pane(&tv);
 }
 
 fn render_plugin_settings(
@@ -1254,8 +1293,9 @@ fn render_plugin_settings(
                 default,
             } => {
                 let row = adw::SwitchRow::builder()
-                    .title(glib::markup_escape_text(title))
-                    .subtitle(glib::markup_escape_text(summary.as_deref().unwrap_or("")))
+                    .title(title.as_str())
+                    .subtitle(summary.as_deref().unwrap_or(""))
+                    .use_markup(false)
                     .build();
                 let init = initial_bool_value(&payload.values, key, *default);
                 let guard = Rc::new(Cell::new(true));
@@ -1288,7 +1328,8 @@ fn render_plugin_settings(
                 let last_saved = Rc::new(RefCell::new(init.clone()));
                 if *secret {
                     let row = adw::PasswordEntryRow::builder()
-                        .title(glib::markup_escape_text(title))
+                        .title(title.as_str())
+                        .use_markup(false)
                         .show_apply_button(true)
                         .build();
                     row.set_text(&init);
@@ -1321,7 +1362,8 @@ fn render_plugin_settings(
                     group.add(&row);
                 } else {
                     let row = adw::EntryRow::builder()
-                        .title(glib::markup_escape_text(title))
+                        .title(title.as_str())
+                        .use_markup(false)
                         .show_apply_button(true)
                         .build();
                     row.set_text(&init);
@@ -1364,8 +1406,9 @@ fn render_plugin_settings(
                 let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
                 let model = gtk4::StringList::new(&labels);
                 let row = adw::ComboRow::builder()
-                    .title(glib::markup_escape_text(title))
-                    .subtitle(glib::markup_escape_text(summary.as_deref().unwrap_or("")))
+                    .title(title.as_str())
+                    .subtitle(summary.as_deref().unwrap_or(""))
+                    .use_markup(false)
                     .model(&model)
                     .build();
                 let init_val = initial_str_value(&payload.values, key, default);
@@ -1409,8 +1452,9 @@ fn render_plugin_settings(
                 default,
             } => {
                 let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(title))
-                    .subtitle(glib::markup_escape_text(summary.as_deref().unwrap_or("")))
+                    .title(title.as_str())
+                    .subtitle(summary.as_deref().unwrap_or(""))
+                    .use_markup(false)
                     .build();
                 let step_f = f64::from(*step).max(0.001);
                 let adj = gtk4::Adjustment::new(
@@ -1497,10 +1541,8 @@ fn build_auto_enable_categories_group(ctx: &AppCtx, plugin: &PluginInfo) -> adw:
 
     let summary_row = adw::ActionRow::builder()
         .title("Auto-enable categories")
-        .subtitle(glib::markup_escape_text(&auto_enable_summary_label(
-            &selected.borrow(),
-            &categories,
-        )))
+        .subtitle(auto_enable_summary_label(&selected.borrow(), &categories))
+        .use_markup(false)
         .build();
     let reset_btn = gtk4::Button::builder()
         .label("All categories")
@@ -1521,10 +1563,7 @@ fn build_auto_enable_categories_group(ctx: &AppCtx, plugin: &PluginInfo) -> adw:
         let reset_btn = reset_btn.clone();
         Rc::new(move || {
             let sel = selected.borrow();
-            summary_row.set_subtitle(&glib::markup_escape_text(&auto_enable_summary_label(
-                &sel,
-                &categories,
-            )));
+            summary_row.set_subtitle(&auto_enable_summary_label(&sel, &categories));
             reset_btn.set_sensitive(!sel.is_empty());
         })
     };
@@ -1542,7 +1581,8 @@ fn build_auto_enable_categories_group(ctx: &AppCtx, plugin: &PluginInfo) -> adw:
 
     for (cat_id, cat_name) in entries {
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&cat_name))
+            .title(&cat_name)
+            .use_markup(false)
             .build();
         let check = gtk4::CheckButton::new();
         check.set_valign(gtk4::Align::Center);

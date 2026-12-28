@@ -1,9 +1,8 @@
 //! Reading History view backed by persisted `ReadingProgress` entries.
 
-use crate::app::{AppCtx, ReaderTarget, RefreshSlot, relative_time};
+use crate::app::{AppCtx, ReaderTarget, RefreshSlot, load_cover_async, relative_time};
 use crate::model::{ChapterItem, ReadingProgress};
 use crate::store::resume_page;
-use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -44,7 +43,7 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
         .hexpand(true)
         .build();
     let list_box = gtk4::ListBox::new();
-    list_box.add_css_class("boxed-list");
+    list_box.add_css_class("kk-flat-list");
     list_box.set_selection_mode(gtk4::SelectionMode::None);
     list_box.set_margin_start(16);
     list_box.set_margin_end(16);
@@ -66,6 +65,19 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
 
     let query_rc = Rc::new(RefCell::new(String::new()));
     let refresh_slot: RefreshSlot = Rc::new(RefCell::new(None));
+    type RowActions = Rc<RefCell<Vec<Option<Rc<dyn Fn()>>>>>;
+    let row_actions: RowActions = Rc::new(RefCell::new(Vec::new()));
+    {
+        let actions_c = Rc::clone(&row_actions);
+        list_box.connect_row_activated(move |_, row| {
+            let idx = row.index();
+            if idx >= 0
+                && let Some(Some(act)) = actions_c.borrow().get(idx as usize).cloned()
+            {
+                act();
+            }
+        });
+    }
 
     let refresh_fn: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
@@ -74,11 +86,13 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
         let empty = empty.clone();
         let query_rc = Rc::clone(&query_rc);
         let self_slot = Rc::clone(&refresh_slot);
+        let actions_c = Rc::clone(&row_actions);
 
         Rc::new(move || {
             while let Some(c) = list_box.first_child() {
                 list_box.remove(&c);
             }
+            actions_c.borrow_mut().clear();
             let q = query_rc.borrow().to_lowercase();
             let data = ctx_c.data.borrow();
             let mut entries: Vec<(String, ReadingProgress)> = data
@@ -88,7 +102,6 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                 .collect();
             let lib_map: std::collections::HashMap<_, _> =
                 data.library.iter().map(|m| (m.key(), m.clone())).collect();
-            let default_mode = data.prefs.reader_mode;
             drop(data);
 
             entries.sort_by_key(|(_, p)| std::cmp::Reverse(p.updated_at_ms));
@@ -131,7 +144,7 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                             .unwrap_or(&prog.manga_key)
                             .to_owned()
                     });
-                let base_sub = if prog.completed {
+                let subtitle = if prog.completed {
                     format!(
                         "{} • Completed ({} pages)",
                         prog.chapter_name, prog.page_count
@@ -145,20 +158,78 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                     )
                 };
                 let ago = relative_time(prog.updated_at_ms);
-                let subtitle = if ago.is_empty() {
-                    base_sub
-                } else {
-                    format!("{base_sub} • {ago}")
-                };
 
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&title))
-                    .subtitle(glib::markup_escape_text(&subtitle))
+                let lb_row = gtk4::ListBoxRow::builder()
                     .activatable(manga_opt.is_some())
+                    .focusable(true)
                     .build();
 
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                row.set_height_request(56);
+                row.set_margin_start(12);
+                row.set_margin_end(12);
+                row.set_margin_top(6);
+                row.set_margin_bottom(6);
+
+                let thumb_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                thumb_frame.add_css_class("manga-cover-frame");
+                thumb_frame.set_overflow(gtk4::Overflow::Hidden);
+                thumb_frame.set_size_request(30, 44);
+                thumb_frame.set_halign(gtk4::Align::Center);
+                thumb_frame.set_valign(gtk4::Align::Center);
+                let thumb_pic = gtk4::Picture::new();
+                thumb_pic.set_content_fit(gtk4::ContentFit::Cover);
+                thumb_pic.set_can_shrink(true);
+                thumb_pic.set_size_request(30, 44);
+                thumb_pic.add_css_class("manga-cover");
+                let thumb_clamp_v = adw::Clamp::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .maximum_size(44)
+                    .tightening_threshold(44)
+                    .child(&thumb_pic)
+                    .build();
+                let thumb_clamp_h = adw::Clamp::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .maximum_size(30)
+                    .tightening_threshold(30)
+                    .child(&thumb_clamp_v)
+                    .build();
+                thumb_frame.append(&thumb_clamp_h);
+                if let Some(ref manga) = manga_opt {
+                    load_cover_async(&ctx_c, manga, &thumb_pic);
+                }
+                row.append(&thumb_frame);
+
+                let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                text_col.set_hexpand(true);
+                text_col.set_valign(gtk4::Align::Center);
+
+                let title_lbl = gtk4::Label::new(Some(&title));
+                title_lbl.set_xalign(0.0);
+                title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                title_lbl.add_css_class("heading");
+                text_col.append(&title_lbl);
+
+                let sub_lbl = gtk4::Label::new(Some(&subtitle));
+                sub_lbl.set_xalign(0.0);
+                sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                sub_lbl.add_css_class("dim-label");
+                sub_lbl.add_css_class("caption");
+                sub_lbl.add_css_class("kk-tnum");
+                text_col.append(&sub_lbl);
+                row.append(&text_col);
+
+                if !ago.is_empty() {
+                    let time_lbl = gtk4::Label::new(Some(&ago));
+                    time_lbl.add_css_class("dim-label");
+                    time_lbl.add_css_class("caption");
+                    time_lbl.add_css_class("kk-tnum");
+                    time_lbl.set_valign(gtk4::Align::Center);
+                    row.append(&time_lbl);
+                }
+
                 if let Some(manga) = manga_opt {
-                    let open_action = {
+                    let open_action: Rc<dyn Fn()> = {
                         let ctx_r = ctx_c.clone();
                         let prog_c = prog.clone();
                         let manga_c = manga.clone();
@@ -176,38 +247,41 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                                 scanlator: None,
                                 memo: prog_c.chapter_memo.clone(),
                             };
+                            let mode = crate::store::effective_reader_prefs(
+                                &ctx_r.data.borrow(),
+                                &manga_c.key(),
+                            )
+                            .0;
+                            let (chapters, chapter_index) =
+                                match ctx_r.cache.load_details(&manga_c.key()) {
+                                    Some((_, cached_chs)) if !cached_chs.is_empty() => {
+                                        if let Some(idx) = cached_chs
+                                            .iter()
+                                            .position(|c| c.url == prog_c.chapter_url)
+                                        {
+                                            (cached_chs, idx)
+                                        } else {
+                                            (vec![ch], 0)
+                                        }
+                                    }
+                                    _ => (vec![ch], 0),
+                                };
                             ctx_r.open_reader(ReaderTarget {
                                 manga: manga_c.clone(),
-                                chapters: vec![ch],
-                                chapter_index: 0,
+                                chapters,
+                                chapter_index,
                                 initial_page,
-                                mode: default_mode,
+                                mode,
                             });
                         })
                     };
-
-                    {
-                        let act = Rc::clone(&open_action);
-                        row.connect_activated(move |_| act());
-                    }
-
-                    let read_btn = gtk4::Button::builder()
-                        .label(if prog.completed {
-                            "Re-read"
-                        } else {
-                            "Continue"
-                        })
-                        .valign(gtk4::Align::Center)
-                        .css_classes(["suggested-action"])
-                        .build();
-                    {
-                        let act = Rc::clone(&open_action);
-                        read_btn.connect_clicked(move |_| act());
-                    }
-                    row.add_suffix(&read_btn);
+                    actions_c.borrow_mut().push(Some(open_action));
+                } else {
+                    actions_c.borrow_mut().push(None);
                 }
 
                 let del_btn = gtk4::Button::from_icon_name("kk-delete-symbolic");
+                del_btn.set_tooltip_text(Some("Remove from history"));
                 del_btn.add_css_class("flat");
                 del_btn.set_valign(gtk4::Align::Center);
                 let ctx_d = ctx_c.clone();
@@ -219,9 +293,10 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                         f();
                     }
                 });
-                row.add_suffix(&del_btn);
+                row.append(&del_btn);
 
-                list_box.append(&row);
+                lb_row.set_child(Some(&row));
+                list_box.append(&lb_row);
             }
         })
     };

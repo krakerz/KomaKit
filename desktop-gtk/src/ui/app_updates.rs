@@ -70,6 +70,7 @@ pub fn open_update_dialog(ctx: &AppCtx, kind: InstallKind, info: UpdateInfo) {
     )));
     title.set_xalign(0.0);
     title.add_css_class("title-2");
+    title.add_css_class("kk-tnum");
     body.append(&title);
 
     let scrolled = gtk4::ScrolledWindow::builder()
@@ -90,6 +91,7 @@ pub fn open_update_dialog(ctx: &AppCtx, kind: InstallKind, info: UpdateInfo) {
     status_label.set_xalign(0.0);
     status_label.set_wrap(true);
     status_label.add_css_class("dim-label");
+    status_label.add_css_class("kk-tnum");
     progress_box.append(&progress_bar);
     progress_box.append(&status_label);
     body.append(&progress_box);
@@ -99,7 +101,7 @@ pub fn open_update_dialog(ctx: &AppCtx, kind: InstallKind, info: UpdateInfo) {
 
     let close_btn = gtk4::Button::with_label("Later");
     let primary_btn = gtk4::Button::with_label("Update now");
-    primary_btn.add_css_class("suggested-action");
+    primary_btn.add_css_class("kk-cta");
 
     actions.append(&close_btn);
     actions.append(&primary_btn);
@@ -232,8 +234,10 @@ pub fn build_updates_group(ctx: &AppCtx) -> adw::PreferencesGroup {
         .title(format!("KomaKit Desktop {}", update::CURRENT))
         .subtitle(subtitle)
         .build();
+    version_row.add_css_class("kk-tnum");
 
     let check_btn = gtk4::Button::with_label("Check for updates");
+    check_btn.add_css_class("kk-cta");
     check_btn.set_valign(gtk4::Align::Center);
     check_btn.set_sensitive(can_check);
     version_row.add_suffix(&check_btn);

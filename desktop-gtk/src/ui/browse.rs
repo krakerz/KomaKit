@@ -4,6 +4,7 @@ use crate::app::{AppCtx, RefreshSlot, SourceLine, build_manga_card, plural, spaw
 use crate::cache::BrowseKey;
 use crate::model::{
     ExtensionInfo, LOCAL_PACKAGE, MangasPage, RepoExtensionEntry, SourceFilter, SourceInfo,
+    language_display_name,
 };
 use crate::repos::fetch_repo;
 use crate::sidecar::challenge_of;
@@ -16,6 +17,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 
 pub struct BrowseView {
@@ -76,6 +78,8 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
     ellipsize_selected(&source_dd);
     row1.append(&source_dd);
     let source_adult = adult_pill();
+    source_adult.add_css_class("kk-toolbar-tag");
+    source_adult.set_valign(gtk4::Align::Fill);
     source_adult.set_visible(false);
     row1.append(&source_adult);
 
@@ -115,7 +119,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
 
     let search_btn = gtk4::Button::builder()
         .label("Search")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     row2.append(&search_btn);
 
@@ -160,7 +164,10 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
 
     let pager = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     pager.set_halign(gtk4::Align::Center);
+    pager.set_margin_top(10);
     pager.set_margin_bottom(10);
+    pager.set_margin_start(12);
+    pager.set_margin_end(12);
     let prev_btn = gtk4::Button::builder()
         .label("← Prev Page")
         .sensitive(false)
@@ -427,7 +434,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                                 ));
                                 let solve_btn = gtk4::Button::builder()
                                     .label("Solve in browser")
-                                    .css_classes(["suggested-action", "pill"])
+                                    .css_classes(["kk-cta"])
                                     .halign(gtk4::Align::Center)
                                     .build();
                                 let ctx_btn = ctx_done.clone();
@@ -468,7 +475,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
                                 ));
                                 let open_btn = gtk4::Button::builder()
                                     .label("Open site in browser")
-                                    .css_classes(["suggested-action", "pill"])
+                                    .css_classes(["kk-cta"])
                                     .halign(gtk4::Align::Center)
                                     .build();
                                 let ctx_btn = ctx_done.clone();
@@ -558,8 +565,12 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             let was_empty = sources_rc.borrow().is_empty();
             let mut list = Vec::new();
             let mut labels = Vec::new();
+            let disabled = ctx_c.data.borrow().disabled_sources.clone();
             for ext in ctx_c.extensions.borrow().iter() {
                 for src in &ext.sources {
+                    if disabled.contains(&src.id) {
+                        continue;
+                    }
                     labels.push(format!("{} [{}]", src.name, src.lang));
                     list.push((ext.package_name.clone(), src.clone()));
                 }
@@ -744,7 +755,7 @@ pub fn build_browse_view(ctx: &AppCtx) -> BrowseView {
             else {
                 return;
             };
-            open_source_settings_dialog(&ctx_c, pkg, src);
+            show_source_settings_pane(&ctx_c, pkg, src);
         });
     }
     {
@@ -1040,228 +1051,918 @@ fn append_filter_widget(
     }
 }
 
-fn open_source_settings_dialog(ctx: &AppCtx, pkg: String, src: SourceInfo) {
-    let win = gtk4::Window::builder()
-        .title(format!("Settings — {}", src.name))
-        .transient_for(&ctx.window)
-        .modal(true)
-        .default_width(480)
-        .default_height(520)
-        .build();
+fn format_multi_select_summary(
+    selected: &BTreeSet<String>,
+    entries: &[String],
+    entry_values: &[String],
+    fallback_summary: Option<&str>,
+) -> String {
+    let base = if selected.is_empty() {
+        "None selected".to_owned()
+    } else {
+        let labels: Vec<&str> = selected
+            .iter()
+            .map(|val| {
+                entry_values
+                    .iter()
+                    .position(|v| v == val)
+                    .and_then(|idx| entries.get(idx))
+                    .map_or(val.as_str(), String::as_str)
+            })
+            .collect();
+        if labels.len() <= 3 {
+            labels.join(", ")
+        } else {
+            format!("{}, + {} more", labels[..3].join(", "), labels.len() - 3)
+        }
+    };
+    match fallback_summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains("%s"))
+    {
+        Some(extra) => format!("{base} • {extra}"),
+        None => base,
+    }
+}
 
-    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+fn clear_box(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn show_source_settings_pane(ctx: &AppCtx, pkg: String, src: SourceInfo) {
+    let ext_name = src.name.clone();
+    show_extension_settings_pane(ctx, ext_name, pkg, vec![src]);
+}
+
+/// Extension Info pane with per-source (per-language) enable/disable toggles and settings.
+fn show_extension_info_pane(ctx: &AppCtx, ext: ExtensionInfo, on_closed: Option<Rc<dyn Fn()>>) {
+    let nav = adw::NavigationView::new();
+    nav.set_hexpand(true);
+    nav.set_vexpand(true);
+
+    let tv = adw::ToolbarView::new();
+    tv.set_hexpand(true);
+    tv.set_vexpand(true);
+
     let header = adw::HeaderBar::new();
-    root.append(&header);
-
-    let list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    list_box.set_margin_start(16);
-    list_box.set_margin_end(16);
-    list_box.set_margin_top(12);
-    list_box.set_margin_bottom(12);
-    let loading = gtk4::Label::new(Some("Loading source settings…"));
-    loading.add_css_class("dim-label");
-    list_box.append(&loading);
-
-    let scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .child(&list_box)
+    header.add_css_class("kk-headerbar");
+    header.set_show_back_button(false);
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        "Extension info",
+        &ext.package_name,
+    )));
+    let close_btn = gtk4::Button::builder()
+        .icon_name("kk-close-symbolic")
+        .css_classes(["flat"])
+        .tooltip_text("Close extension info")
         .build();
-    root.append(&scroll);
-    win.set_child(Some(&root));
-    win.present();
+    {
+        let ctx_cl = ctx.clone();
+        close_btn.connect_clicked(move |_| ctx_cl.close_right_pane());
+    }
+    header.pack_end(&close_btn);
+    tv.add_top_bar(&header);
 
-    let sc = ctx.sidecar_client();
-    let pkg_c = pkg.clone();
-    let src_id = src.id.clone();
-    let ctx_done = ctx.clone();
-    let list_c = list_box.clone();
-    spawn_bg(
-        move || sc.source_prefs(&pkg_c, &src_id),
-        move |res| {
-            while let Some(c) = list_c.first_child() {
-                list_c.remove(&c);
+    let scroller = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    body.set_hexpand(true);
+    body.set_margin_start(20);
+    body.set_margin_end(20);
+    body.set_margin_top(16);
+    body.set_margin_bottom(16);
+
+    let total = ext.sources.len();
+    let unique_langs: BTreeSet<&str> = ext.sources.iter().map(|s| s.lang.as_str()).collect();
+    let lang_label = if unique_langs.len() > 1 {
+        "Multi".to_owned()
+    } else if let Some(first) = ext.sources.first() {
+        language_display_name(&first.lang)
+    } else {
+        "Unknown".to_owned()
+    };
+
+    let format_meta = {
+        let ver = ext.version_name.clone();
+        let lang_label = lang_label.clone();
+        move |enabled: usize| -> String {
+            format!("v{ver} • {lang_label} • {enabled}/{total} sources enabled")
+        }
+    };
+
+    let initial_enabled = {
+        let disabled = &ctx.data.borrow().disabled_sources;
+        ext.sources
+            .iter()
+            .filter(|s| !disabled.contains(&s.id))
+            .count()
+    };
+
+    // Header summary card
+    let header_list = gtk4::ListBox::new();
+    header_list.add_css_class("kk-flat-list");
+    header_list.set_selection_mode(gtk4::SelectionMode::None);
+    let header_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    header_box.set_margin_start(16);
+    header_box.set_margin_end(16);
+    header_box.set_margin_top(14);
+    header_box.set_margin_bottom(14);
+
+    let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let title_lbl = gtk4::Label::builder()
+        .label(ext.display_name())
+        .css_classes(["title-2"])
+        .xalign(0.0)
+        .wrap(true)
+        .hexpand(true)
+        .build();
+    title_row.append(&title_lbl);
+    if ext.is_nsfw {
+        title_row.append(&adult_pill());
+    }
+    header_box.append(&title_row);
+
+    let pkg_lbl = gtk4::Label::builder()
+        .label(&ext.package_name)
+        .css_classes(["dim-label", "caption"])
+        .xalign(0.0)
+        .selectable(true)
+        .build();
+    header_box.append(&pkg_lbl);
+
+    let meta_lbl = Rc::new(
+        gtk4::Label::builder()
+            .label(format_meta(initial_enabled))
+            .css_classes(["dim-label", "kk-tnum"])
+            .xalign(0.0)
+            .wrap(true)
+            .build(),
+    );
+    header_box.append(meta_lbl.as_ref());
+    header_list.append(&header_box);
+    body.append(&header_list);
+
+    let source_ids: Vec<String> = ext.sources.iter().map(|s| s.id.clone()).collect();
+    let count_enabled = {
+        let ctx_c = ctx.clone();
+        let ids = source_ids.clone();
+        let meta_lbl = Rc::clone(&meta_lbl);
+        let fmt_meta = format_meta;
+        Rc::new(move || {
+            let disabled = &ctx_c.data.borrow().disabled_sources;
+            let enabled = ids.iter().filter(|id| !disabled.contains(*id)).count();
+            meta_lbl.set_label(&fmt_meta(enabled));
+        })
+    };
+
+    struct SourceRowItem {
+        row: adw::ActionRow,
+        haystack: String,
+        switch: gtk4::Switch,
+    }
+
+    let syncing = Rc::new(Cell::new(false));
+    let rows_meta: Rc<RefCell<Vec<SourceRowItem>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // Bulk controls row (when extension ships multiple sources)
+    if ext.sources.len() > 1 {
+        let controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let filter_entry = gtk4::SearchEntry::new();
+        filter_entry.set_placeholder_text(Some("Filter languages or sources…"));
+        filter_entry.set_hexpand(true);
+        let enable_all_btn = gtk4::Button::with_label("Enable All");
+        let disable_all_btn = gtk4::Button::with_label("Disable All");
+        controls.append(&filter_entry);
+        controls.append(&enable_all_btn);
+        controls.append(&disable_all_btn);
+        body.append(&controls);
+
+        let rows_f = Rc::clone(&rows_meta);
+        filter_entry.connect_search_changed(move |entry| {
+            let q = entry.text().trim().to_lowercase();
+            for item in rows_f.borrow().iter() {
+                item.row
+                    .set_visible(q.is_empty() || item.haystack.contains(&q));
             }
-            match res {
-                Ok(reply) if !reply.configurable => {
-                    let lbl = gtk4::Label::new(Some("This source has no configurable settings."));
-                    lbl.set_wrap(true);
-                    lbl.add_css_class("dim-label");
-                    list_c.append(&lbl);
-                }
-                Ok(reply) if reply.prefs.is_empty() => {
-                    let msg = reply
-                        .error
-                        .unwrap_or_else(|| "No configurable settings reported.".to_owned());
-                    let lbl = gtk4::Label::new(Some(&msg));
-                    lbl.set_wrap(true);
-                    lbl.add_css_class("dim-label");
-                    list_c.append(&lbl);
-                }
-                Ok(reply) => {
-                    if let Some(err) = reply.error {
-                        let warn = gtk4::Label::new(Some(&format!("Partial settings: {err}")));
-                        warn.set_wrap(true);
-                        warn.set_xalign(0.0);
-                        warn.add_css_class("caption");
-                        warn.add_css_class("dim-label");
-                        list_c.append(&warn);
-                    }
-                    for pref in reply.prefs {
-                        let sc_save = ctx_done.sidecar_client();
-                        let pkg_s = pkg.clone();
-                        let src_s = src.id.clone();
-                        let ctx_s = ctx_done.clone();
-                        match pref.kind.as_str() {
-                            "CATEGORY" => {
-                                let lbl = gtk4::Label::new(Some(&pref.title));
-                                lbl.set_xalign(0.0);
-                                lbl.add_css_class("heading");
-                                lbl.set_margin_top(8);
-                                list_c.append(&lbl);
-                            }
-                            "SWITCH" | "CHECKBOX" => {
-                                let row = adw::ActionRow::builder()
-                                    .title(&pref.title)
-                                    .subtitle(pref.summary.as_deref().unwrap_or_default())
-                                    .build();
-                                let sw = gtk4::Switch::builder()
-                                    .active(pref.bool_value.unwrap_or(false))
-                                    .valign(gtk4::Align::Center)
-                                    .sensitive(pref.enabled)
-                                    .build();
-                                let key = pref.key.clone();
-                                sw.connect_state_set(move |_, state| {
-                                    let sc_bg = sc_save.clone();
-                                    let p = pkg_s.clone();
-                                    let s = src_s.clone();
-                                    let k = key.clone();
-                                    let ctx_t = ctx_s.clone();
-                                    spawn_bg(
-                                        move || {
-                                            sc_bg.set_source_pref(
-                                                &p,
-                                                &s,
-                                                &k,
-                                                "BOOL",
-                                                serde_json::json!(state),
-                                            )
-                                        },
-                                        move |r| {
-                                            if let Err(e) = r {
-                                                ctx_t.toast(&format!("Save failed: {e}"));
-                                            }
-                                        },
-                                    );
-                                    glib::Propagation::Proceed
-                                });
-                                row.add_suffix(&sw);
-                                list_c.append(&row);
-                            }
-                            "LIST" => {
-                                let row = adw::ActionRow::builder()
-                                    .title(&pref.title)
-                                    .subtitle(pref.summary.as_deref().unwrap_or_default())
-                                    .build();
-                                let refs: Vec<&str> =
-                                    pref.entries.iter().map(String::as_str).collect();
-                                let dd = gtk4::DropDown::new(
-                                    Some(gtk4::StringList::new(&refs)),
-                                    gtk4::Expression::NONE,
-                                );
-                                dd.set_valign(gtk4::Align::Center);
-                                dd.set_sensitive(pref.enabled);
-                                let cur = pref.string_value.as_deref().unwrap_or_default();
-                                if let Some(idx) = pref.entry_values.iter().position(|v| v == cur) {
-                                    dd.set_selected(idx as u32);
-                                }
-                                let key = pref.key.clone();
-                                let values = pref.entry_values.clone();
-                                dd.connect_selected_notify(move |d| {
-                                    let Some(val) = values.get(d.selected() as usize).cloned()
-                                    else {
-                                        return;
-                                    };
-                                    let sc_bg = sc_save.clone();
-                                    let p = pkg_s.clone();
-                                    let s = src_s.clone();
-                                    let k = key.clone();
-                                    let ctx_t = ctx_s.clone();
-                                    spawn_bg(
-                                        move || {
-                                            sc_bg.set_source_pref(
-                                                &p,
-                                                &s,
-                                                &k,
-                                                "STRING",
-                                                serde_json::json!(val),
-                                            )
-                                        },
-                                        move |r| {
-                                            if let Err(e) = r {
-                                                ctx_t.toast(&format!("Save failed: {e}"));
-                                            }
-                                        },
-                                    );
-                                });
-                                row.add_suffix(&dd);
-                                list_c.append(&row);
-                            }
-                            "EDIT_TEXT" => {
-                                let row = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-                                let lbl = gtk4::Label::new(Some(&pref.title));
-                                lbl.set_xalign(0.0);
-                                lbl.add_css_class("caption-heading");
-                                let entry = gtk4::Entry::new();
-                                entry.set_text(pref.string_value.as_deref().unwrap_or_default());
-                                entry.set_sensitive(pref.enabled);
-                                let save_btn = gtk4::Button::with_label("Save");
-                                let key = pref.key.clone();
-                                let entry_c = entry.clone();
-                                save_btn.connect_clicked(move |_| {
-                                    let val = entry_c.text().to_string();
-                                    let sc_bg = sc_save.clone();
-                                    let p = pkg_s.clone();
-                                    let s = src_s.clone();
-                                    let k = key.clone();
-                                    let ctx_t = ctx_s.clone();
-                                    spawn_bg(
-                                        move || {
-                                            sc_bg.set_source_pref(
-                                                &p,
-                                                &s,
-                                                &k,
-                                                "STRING",
-                                                serde_json::json!(val),
-                                            )
-                                        },
-                                        move |r| match r {
-                                            Ok(_) => ctx_t.toast("Setting saved"),
-                                            Err(e) => ctx_t.toast(&format!("Save failed: {e}")),
-                                        },
-                                    );
-                                });
-                                let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-                                entry.set_hexpand(true);
-                                inner.append(&entry);
-                                inner.append(&save_btn);
-                                row.append(&lbl);
-                                row.append(&inner);
-                                list_c.append(&row);
-                            }
-                            _ => {}
+        });
+
+        let apply_all = {
+            let ctx_c = ctx.clone();
+            let ids = source_ids.clone();
+            let rows_c = Rc::clone(&rows_meta);
+            let syncing = Rc::clone(&syncing);
+            let count_enabled = Rc::clone(&count_enabled);
+            move |enable: bool| {
+                {
+                    let mut data = ctx_c.data.borrow_mut();
+                    for id in &ids {
+                        if enable {
+                            data.disabled_sources.remove(id);
+                        } else {
+                            data.disabled_sources.insert(id.clone());
                         }
                     }
                 }
-                Err(err) => {
-                    let lbl = gtk4::Label::new(Some(&format!("Failed to load settings: {err}")));
-                    lbl.set_wrap(true);
-                    lbl.add_css_class("dim-label");
-                    list_c.append(&lbl);
+                ctx_c.persist();
+                syncing.set(true);
+                for item in rows_c.borrow().iter() {
+                    item.switch.set_active(enable);
+                }
+                syncing.set(false);
+                count_enabled();
+                ctx_c.refresh_browse();
+                ctx_c.refresh_global_search();
+            }
+        };
+
+        {
+            let apply = apply_all.clone();
+            enable_all_btn.connect_clicked(move |_| apply(true));
+        }
+        {
+            let apply = apply_all;
+            disable_all_btn.connect_clicked(move |_| apply(false));
+        }
+    }
+
+    // Sources list
+    let list = gtk4::ListBox::new();
+    list.add_css_class("kk-flat-list");
+    list.set_selection_mode(gtk4::SelectionMode::None);
+
+    let mut sorted_sources = ext.sources.clone();
+    sorted_sources.sort_by(|a, b| {
+        (
+            language_display_name(&a.lang).to_lowercase(),
+            a.name.to_lowercase(),
+            &a.id,
+        )
+            .cmp(&(
+                language_display_name(&b.lang).to_lowercase(),
+                b.name.to_lowercase(),
+                &b.id,
+            ))
+    });
+
+    let multi = sorted_sources.len() > 1;
+    let disabled_snapshot = ctx.data.borrow().disabled_sources.clone();
+    for src in sorted_sources {
+        let lang_name = language_display_name(&src.lang);
+        let (title, subtitle) = if multi {
+            (lang_name.clone(), format!("{} • {}", src.name, src.lang))
+        } else {
+            (src.name.clone(), format!("{} ({})", lang_name, src.lang))
+        };
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&title))
+            .subtitle(glib::markup_escape_text(&subtitle))
+            .css_classes(["kk-flat-row"])
+            .build();
+
+        if src.is_configurable {
+            let gear_btn = gtk4::Button::from_icon_name("emblem-system-symbolic");
+            gear_btn.add_css_class("flat");
+            gear_btn.set_valign(gtk4::Align::Center);
+            gear_btn.set_tooltip_text(Some("Source settings"));
+            let ctx_s = ctx.clone();
+            let pkg_s = ext.package_name.clone();
+            let src_s = src.clone();
+            let nav_c = nav.clone();
+            let page_title = if multi {
+                format!("{} ({}) Settings", src.name, src.lang.to_uppercase())
+            } else {
+                format!("{} Settings", src.name)
+            };
+            gear_btn.connect_clicked(move |_| {
+                let settings_tv = adw::ToolbarView::new();
+                settings_tv.set_hexpand(true);
+                settings_tv.set_vexpand(true);
+                let settings_header = adw::HeaderBar::new();
+                settings_header.add_css_class("kk-headerbar");
+                settings_header.set_show_back_button(false);
+                settings_header.set_show_start_title_buttons(false);
+                settings_header.set_show_end_title_buttons(false);
+                settings_header.set_title_widget(Some(&adw::WindowTitle::new(&page_title, &pkg_s)));
+                let back_btn = gtk4::Button::builder()
+                    .icon_name("kk-back-symbolic")
+                    .css_classes(["flat"])
+                    .tooltip_text("Back to extension info")
+                    .build();
+                {
+                    let nav_pop = nav_c.clone();
+                    back_btn.connect_clicked(move |_| {
+                        nav_pop.pop();
+                    });
+                }
+                settings_header.pack_start(&back_btn);
+                let close_settings_btn = gtk4::Button::builder()
+                    .icon_name("kk-close-symbolic")
+                    .css_classes(["flat"])
+                    .tooltip_text("Close extension info")
+                    .build();
+                {
+                    let ctx_cl = ctx_s.clone();
+                    close_settings_btn.connect_clicked(move |_| ctx_cl.close_right_pane());
+                }
+                settings_header.pack_end(&close_settings_btn);
+                settings_tv.add_top_bar(&settings_header);
+                let content =
+                    build_extension_settings_body(&ctx_s, pkg_s.clone(), vec![src_s.clone()]);
+                settings_tv.set_content(Some(&content));
+                let settings_page = adw::NavigationPage::builder()
+                    .title(&page_title)
+                    .child(&settings_tv)
+                    .build();
+                nav_c.push(&settings_page);
+            });
+            row.add_suffix(&gear_btn);
+        }
+
+        let sw = gtk4::Switch::builder()
+            .valign(gtk4::Align::Center)
+            .active(!disabled_snapshot.contains(&src.id))
+            .build();
+        let ctx_t = ctx.clone();
+        let src_id = src.id.clone();
+        let syncing_c = Rc::clone(&syncing);
+        let count_enabled_c = Rc::clone(&count_enabled);
+        sw.connect_state_set(move |_, state| {
+            if syncing_c.get() {
+                return glib::Propagation::Proceed;
+            }
+            {
+                let mut data = ctx_t.data.borrow_mut();
+                if state {
+                    data.disabled_sources.remove(&src_id);
+                } else {
+                    data.disabled_sources.insert(src_id.clone());
                 }
             }
-        },
-    );
+            ctx_t.persist();
+            count_enabled_c();
+            ctx_t.refresh_browse();
+            ctx_t.refresh_global_search();
+            glib::Propagation::Proceed
+        });
+        row.add_suffix(&sw);
+
+        let haystack = format!("{} {} {}", lang_name, src.lang, src.name).to_lowercase();
+        rows_meta.borrow_mut().push(SourceRowItem {
+            row: row.clone(),
+            haystack,
+            switch: sw,
+        });
+        list.append(&row);
+    }
+
+    body.append(&list);
+    scroller.set_child(Some(&body));
+    tv.set_content(Some(&scroller));
+    let info_page = adw::NavigationPage::builder()
+        .title("Extension info")
+        .child(&tv)
+        .build();
+    nav.add(&info_page);
+
+    if let Some(cb) = on_closed {
+        let called = Cell::new(false);
+        nav.connect_unmap(move |_| {
+            if !called.replace(true) {
+                cb();
+            }
+        });
+    }
+    ctx.show_details_pane(&nav);
+}
+
+fn show_extension_settings_pane(
+    ctx: &AppCtx,
+    ext_name: String,
+    pkg: String,
+    sources: Vec<SourceInfo>,
+) {
+    let tv = adw::ToolbarView::new();
+    tv.set_hexpand(true);
+    tv.set_vexpand(true);
+    let header = adw::HeaderBar::new();
+    header.add_css_class("kk-headerbar");
+    header.set_show_back_button(false);
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        &format!("{ext_name} Settings"),
+        &pkg,
+    )));
+    let close_btn = gtk4::Button::builder()
+        .icon_name("kk-close-symbolic")
+        .css_classes(["flat"])
+        .tooltip_text("Close settings")
+        .build();
+    {
+        let ctx_cl = ctx.clone();
+        close_btn.connect_clicked(move |_| ctx_cl.close_right_pane());
+    }
+    header.pack_end(&close_btn);
+    tv.add_top_bar(&header);
+    let scroller = build_extension_settings_body(ctx, pkg, sources);
+    tv.set_content(Some(&scroller));
+    ctx.show_details_pane(&tv);
+}
+
+fn build_extension_settings_body(
+    ctx: &AppCtx,
+    pkg: String,
+    sources: Vec<SourceInfo>,
+) -> gtk4::ScrolledWindow {
+    let scroller = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    body.set_hexpand(true);
+    body.set_margin_start(20);
+    body.set_margin_end(20);
+    body.set_margin_top(12);
+    body.set_margin_bottom(16);
+
+    let prefs_box = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    type LoadPrefsFn = Rc<dyn Fn(String)>;
+    let load_slot: Rc<RefCell<Option<LoadPrefsFn>>> = Rc::new(RefCell::new(None));
+    let load_prefs: LoadPrefsFn = {
+        let ctx_l = ctx.clone();
+        let pkg_l = pkg.clone();
+        let prefs_box_l = prefs_box.clone();
+        let load_slot_l = Rc::clone(&load_slot);
+        Rc::new(move |source_id: String| {
+            clear_box(&prefs_box_l);
+            let loading = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            loading.set_halign(gtk4::Align::Start);
+            let spinner = gtk4::Spinner::builder().spinning(true).build();
+            let loading_lbl = gtk4::Label::new(Some("Loading settings…"));
+            loading_lbl.add_css_class("dim-label");
+            loading.append(&spinner);
+            loading.append(&loading_lbl);
+            prefs_box_l.append(&loading);
+
+            let sc = ctx_l.sidecar_client();
+            let pkg_req = pkg_l.clone();
+            let src_req = source_id.clone();
+            let pkg_render = pkg_l.clone();
+            let src_render = source_id.clone();
+            let ctx_done = ctx_l.clone();
+            let box_done = prefs_box_l.clone();
+            let slot_done = Rc::clone(&load_slot_l);
+            spawn_bg(
+                move || sc.source_prefs(&pkg_req, &src_req),
+                move |res| {
+                    clear_box(&box_done);
+                    match res {
+                        Ok(reply) if !reply.configurable => {
+                            let lbl =
+                                gtk4::Label::new(Some("This source has no configurable settings."));
+                            lbl.set_xalign(0.0);
+                            lbl.set_wrap(true);
+                            lbl.add_css_class("dim-label");
+                            box_done.append(&lbl);
+                        }
+                        Ok(reply) if reply.prefs.is_empty() => {
+                            let msg = reply
+                                .error
+                                .unwrap_or_else(|| "No configurable settings reported.".to_owned());
+                            let lbl = gtk4::Label::new(Some(&msg));
+                            lbl.set_xalign(0.0);
+                            lbl.set_wrap(true);
+                            lbl.add_css_class("dim-label");
+                            box_done.append(&lbl);
+                        }
+                        Ok(reply) => {
+                            if let Some(err) = reply.error {
+                                let warn =
+                                    gtk4::Label::new(Some(&format!("Partial settings: {err}")));
+                                warn.set_wrap(true);
+                                warn.set_xalign(0.0);
+                                warn.add_css_class("caption");
+                                warn.add_css_class("dim-label");
+                                box_done.append(&warn);
+                            }
+                            let mut current_group: Option<adw::PreferencesGroup> = None;
+                            let ensure_group =
+                                |cur: &mut Option<adw::PreferencesGroup>| -> adw::PreferencesGroup {
+                                    if let Some(g) = cur.as_ref() {
+                                        return g.clone();
+                                    }
+                                    let g = adw::PreferencesGroup::new();
+                                    box_done.append(&g);
+                                    *cur = Some(g.clone());
+                                    g
+                                };
+                            for pref in reply.prefs {
+                                if pref.kind == "CATEGORY" {
+                                    let g = adw::PreferencesGroup::builder()
+                                        .title(glib::markup_escape_text(&pref.title))
+                                        .build();
+                                    if let Some(s) = pref
+                                        .summary
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        g.set_description(Some(&glib::markup_escape_text(s)));
+                                    }
+                                    box_done.append(&g);
+                                    current_group = Some(g);
+                                    continue;
+                                }
+
+                                let group = ensure_group(&mut current_group);
+                                let sc_save = ctx_done.sidecar_client();
+                                let pkg_s = pkg_render.clone();
+                                let src_s = src_render.clone();
+                                let ctx_s = ctx_done.clone();
+
+                                match pref.kind.as_str() {
+                                    "SWITCH" | "CHECKBOX" => {
+                                        let row = adw::SwitchRow::builder()
+                                            .title(glib::markup_escape_text(&pref.title))
+                                            .sensitive(pref.enabled)
+                                            .build();
+                                        if let Some(s) =
+                                            pref.summary.as_deref().filter(|s| !s.is_empty())
+                                        {
+                                            row.set_subtitle(&glib::markup_escape_text(s));
+                                        }
+                                        // Set initial state before connecting so load never triggers a save.
+                                        row.set_active(pref.bool_value.unwrap_or(false));
+                                        let key = pref.key.clone();
+                                        row.connect_active_notify(move |r| {
+                                            let sc_bg = sc_save.clone();
+                                            let p = pkg_s.clone();
+                                            let s = src_s.clone();
+                                            let k = key.clone();
+                                            let val = r.is_active();
+                                            let ctx_t = ctx_s.clone();
+                                            spawn_bg(
+                                                move || {
+                                                    sc_bg.set_source_pref(
+                                                        &p,
+                                                        &s,
+                                                        &k,
+                                                        "BOOL",
+                                                        serde_json::json!(val),
+                                                    )
+                                                },
+                                                move |r| match r {
+                                                    Ok(v)
+                                                        if v.get("saved")
+                                                            .and_then(|b| b.as_bool())
+                                                            == Some(false) =>
+                                                    {
+                                                        ctx_t.toast("Setting change rejected");
+                                                    }
+                                                    Ok(_) => {}
+                                                    Err(e) => {
+                                                        ctx_t.toast(&format!("Save failed: {e}"));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        group.add(&row);
+                                    }
+                                    "LIST" => {
+                                        let refs: Vec<&str> =
+                                            pref.entries.iter().map(String::as_str).collect();
+                                        let row = adw::ComboRow::builder()
+                                            .title(glib::markup_escape_text(&pref.title))
+                                            .model(&gtk4::StringList::new(&refs))
+                                            .sensitive(pref.enabled)
+                                            .build();
+                                        if let Some(s) =
+                                            pref.summary.as_deref().filter(|s| !s.is_empty())
+                                        {
+                                            row.set_subtitle(&glib::markup_escape_text(s));
+                                        }
+                                        let cur = pref.string_value.as_deref().unwrap_or_default();
+                                        if let Some(idx) =
+                                            pref.entry_values.iter().position(|v| v == cur)
+                                        {
+                                            row.set_selected(idx as u32);
+                                        }
+                                        let key = pref.key.clone();
+                                        let values = pref.entry_values.clone();
+                                        row.connect_selected_notify(move |r| {
+                                            let Some(val) =
+                                                values.get(r.selected() as usize).cloned()
+                                            else {
+                                                return;
+                                            };
+                                            let sc_bg = sc_save.clone();
+                                            let p = pkg_s.clone();
+                                            let s = src_s.clone();
+                                            let k = key.clone();
+                                            let ctx_t = ctx_s.clone();
+                                            spawn_bg(
+                                                move || {
+                                                    sc_bg.set_source_pref(
+                                                        &p,
+                                                        &s,
+                                                        &k,
+                                                        "STRING",
+                                                        serde_json::json!(val),
+                                                    )
+                                                },
+                                                move |r| match r {
+                                                    Ok(v)
+                                                        if v.get("saved")
+                                                            .and_then(|b| b.as_bool())
+                                                            == Some(false) =>
+                                                    {
+                                                        ctx_t.toast("Setting change rejected");
+                                                    }
+                                                    Ok(_) => {}
+                                                    Err(e) => {
+                                                        ctx_t.toast(&format!("Save failed: {e}"));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        group.add(&row);
+                                    }
+                                    "MULTI_SELECT" => {
+                                        let selected: Rc<RefCell<BTreeSet<String>>> = Rc::new(
+                                            RefCell::new(pref.string_set.iter().cloned().collect()),
+                                        );
+                                        let fallback_summary = pref.summary.clone();
+                                        let initial_summary = format_multi_select_summary(
+                                            &selected.borrow(),
+                                            &pref.entries,
+                                            &pref.entry_values,
+                                            fallback_summary.as_deref(),
+                                        );
+                                        let exp = adw::ExpanderRow::builder()
+                                            .title(glib::markup_escape_text(&pref.title))
+                                            .subtitle(glib::markup_escape_text(&initial_summary))
+                                            .sensitive(pref.enabled)
+                                            .build();
+                                        let entries = Rc::new(pref.entries);
+                                        let entry_values = Rc::new(pref.entry_values);
+                                        for (entry_label, entry_val) in
+                                            entries.iter().zip(entry_values.iter())
+                                        {
+                                            let item_row = adw::ActionRow::builder()
+                                                .title(glib::markup_escape_text(entry_label))
+                                                .sensitive(pref.enabled)
+                                                .build();
+                                            let check = gtk4::CheckButton::builder()
+                                                .active(selected.borrow().contains(entry_val))
+                                                .valign(gtk4::Align::Center)
+                                                .sensitive(pref.enabled)
+                                                .build();
+                                            item_row.add_prefix(&check);
+                                            item_row.set_activatable_widget(Some(&check));
+
+                                            let set_c = Rc::clone(&selected);
+                                            let exp_c = exp.clone();
+                                            let entries_c = Rc::clone(&entries);
+                                            let entry_values_c = Rc::clone(&entry_values);
+                                            let fallback_c = fallback_summary.clone();
+                                            let val_c = entry_val.clone();
+                                            let sc_bg = sc_save.clone();
+                                            let p = pkg_s.clone();
+                                            let s = src_s.clone();
+                                            let k = pref.key.clone();
+                                            let ctx_t = ctx_s.clone();
+                                            check.connect_toggled(move |btn| {
+                                                let values_vec: Vec<String> = {
+                                                    let mut set = set_c.borrow_mut();
+                                                    if btn.is_active() {
+                                                        set.insert(val_c.clone());
+                                                    } else {
+                                                        set.remove(&val_c);
+                                                    }
+                                                    let summary = format_multi_select_summary(
+                                                        &set,
+                                                        &entries_c,
+                                                        &entry_values_c,
+                                                        fallback_c.as_deref(),
+                                                    );
+                                                    exp_c.set_subtitle(&glib::markup_escape_text(
+                                                        &summary,
+                                                    ));
+                                                    set.iter().cloned().collect()
+                                                };
+                                                let sc_inner = sc_bg.clone();
+                                                let p_in = p.clone();
+                                                let s_in = s.clone();
+                                                let k_in = k.clone();
+                                                let ctx_in = ctx_t.clone();
+                                                spawn_bg(
+                                                    move || {
+                                                        sc_inner.set_source_pref(
+                                                            &p_in,
+                                                            &s_in,
+                                                            &k_in,
+                                                            "STRING_SET",
+                                                            serde_json::json!(values_vec),
+                                                        )
+                                                    },
+                                                    move |r| match r {
+                                                        Ok(v)
+                                                            if v.get("saved")
+                                                                .and_then(|b| b.as_bool())
+                                                                == Some(false) =>
+                                                        {
+                                                            ctx_in.toast("Setting change rejected");
+                                                        }
+                                                        Ok(_) => {}
+                                                        Err(e) => {
+                                                            ctx_in.toast(&format!(
+                                                                "Save failed: {e}"
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            exp.add_row(&item_row);
+                                        }
+                                        group.add(&exp);
+                                    }
+                                    "EDIT_TEXT" => {
+                                        let row = adw::EntryRow::builder()
+                                            .title(glib::markup_escape_text(&pref.title))
+                                            .text(pref.string_value.as_deref().unwrap_or_default())
+                                            .show_apply_button(true)
+                                            .sensitive(pref.enabled)
+                                            .build();
+                                        if let Some(s) =
+                                            pref.summary.as_deref().filter(|s| !s.is_empty())
+                                        {
+                                            row.set_tooltip_text(Some(s));
+                                        }
+                                        let key = pref.key.clone();
+                                        row.connect_apply(move |r| {
+                                            let val = r.text().to_string();
+                                            let sc_bg = sc_save.clone();
+                                            let p = pkg_s.clone();
+                                            let s = src_s.clone();
+                                            let k = key.clone();
+                                            let ctx_t = ctx_s.clone();
+                                            spawn_bg(
+                                                move || {
+                                                    sc_bg.set_source_pref(
+                                                        &p,
+                                                        &s,
+                                                        &k,
+                                                        "STRING",
+                                                        serde_json::json!(val),
+                                                    )
+                                                },
+                                                move |r| match r {
+                                                    Ok(v)
+                                                        if v.get("saved")
+                                                            .and_then(|b| b.as_bool())
+                                                            == Some(false) =>
+                                                    {
+                                                        ctx_t.toast("Setting change rejected");
+                                                    }
+                                                    Ok(_) => ctx_t.toast("Setting saved"),
+                                                    Err(e) => {
+                                                        ctx_t.toast(&format!("Save failed: {e}"));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        group.add(&row);
+                                    }
+                                    "INFO" => {
+                                        let row = adw::ActionRow::builder()
+                                            .title(glib::markup_escape_text(&pref.title))
+                                            .sensitive(pref.enabled)
+                                            .build();
+                                        if let Some(s) =
+                                            pref.summary.as_deref().filter(|s| !s.is_empty())
+                                        {
+                                            row.set_subtitle(&glib::markup_escape_text(s));
+                                        }
+                                        if pref.clickable {
+                                            row.set_activatable(true);
+                                            row.add_suffix(&gtk4::Image::from_icon_name(
+                                                "go-next-symbolic",
+                                            ));
+                                            let key = pref.key.clone();
+                                            let slot_c = Rc::clone(&slot_done);
+                                            let src_reload = src_render.clone();
+                                            row.connect_activated(move |_| {
+                                                let sc_bg = sc_save.clone();
+                                                let p = pkg_s.clone();
+                                                let s = src_s.clone();
+                                                let k = key.clone();
+                                                let ctx_t = ctx_s.clone();
+                                                let slot_r = Rc::clone(&slot_c);
+                                                let src_r = src_reload.clone();
+                                                spawn_bg(
+                                                    move || {
+                                                        sc_bg.set_source_pref(
+                                                            &p,
+                                                            &s,
+                                                            &k,
+                                                            "CLICK",
+                                                            serde_json::Value::Null,
+                                                        )
+                                                    },
+                                                    move |r| match r {
+                                                        Ok(_) => {
+                                                            if let Some(f) =
+                                                                slot_r.borrow().as_ref()
+                                                            {
+                                                                f(src_r.clone());
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            ctx_t.toast(&format!(
+                                                                "Action failed: {e}"
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                        group.add(&row);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let err_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            let err_label =
+                                gtk4::Label::new(Some(&format!("Failed to load settings: {err}")));
+                            err_label.set_xalign(0.0);
+                            err_label.set_wrap(true);
+                            err_label.set_hexpand(true);
+                            err_label.add_css_class("error");
+                            err_box.append(&err_label);
+
+                            let retry_btn = gtk4::Button::builder().label("Retry").build();
+                            let slot_r = Rc::clone(&slot_done);
+                            let src_r = src_render.clone();
+                            retry_btn.connect_clicked(move |_| {
+                                if let Some(f) = slot_r.borrow().as_ref() {
+                                    f(src_r.clone());
+                                }
+                            });
+                            err_box.append(&retry_btn);
+                            box_done.append(&err_box);
+                        }
+                    }
+                },
+            );
+        })
+    };
+    *load_slot.borrow_mut() = Some(Rc::clone(&load_prefs));
+
+    if sources.len() > 1 {
+        let src_group = adw::PreferencesGroup::new();
+        let labels: Vec<String> = sources
+            .iter()
+            .map(|s| format!("{} ({})", s.name, s.lang.to_uppercase()))
+            .collect();
+        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let combo = adw::ComboRow::builder()
+            .title("Source")
+            .model(&gtk4::StringList::new(&label_refs))
+            .build();
+        let source_ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
+        let load_c = Rc::clone(&load_prefs);
+        combo.connect_selected_notify(move |c| {
+            if let Some(id) = source_ids.get(c.selected() as usize) {
+                load_c(id.clone());
+            }
+        });
+        src_group.add(&combo);
+        body.append(&src_group);
+    }
+
+    body.append(&prefs_box);
+    scroller.set_child(Some(&body));
+
+    if let Some(first) = sources.first() {
+        load_prefs(first.id.clone());
+    } else {
+        let lbl = gtk4::Label::new(Some("No configurable sources."));
+        lbl.set_xalign(0.0);
+        lbl.add_css_class("dim-label");
+        prefs_box.append(&lbl);
+    }
+    scroller
 }
 
 pub struct ExtensionsView {
@@ -1279,7 +1980,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
 
     let install_btn = gtk4::Button::builder()
         .label("Install APK…")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     let trust_all_btn = gtk4::Button::with_label("Trust & Load All");
     let refresh_btn = gtk4::Button::with_label("Refresh");
@@ -1294,7 +1995,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
 
     let scroll = gtk4::ScrolledWindow::builder().vexpand(true).build();
     let list_box = gtk4::ListBox::new();
-    list_box.add_css_class("boxed-list");
+    list_box.add_css_class("kk-flat-list");
     list_box.set_selection_mode(gtk4::SelectionMode::None);
     scroll.set_child(Some(&list_box));
     root.append(&scroll);
@@ -1315,6 +2016,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                     Ok(exts) => {
                         *ctx_d.extensions.borrow_mut() = exts.clone();
                         ctx_d.refresh_browse();
+                        ctx_d.recompute_extension_update_count();
                         while let Some(c) = list_c.first_child() {
                             list_c.remove(&c);
                         }
@@ -1338,17 +2040,24 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                 .borrow()
                                 .trusted_packages
                                 .contains(&ext.package_name);
+                            let source_summary = {
+                                let total = ext.sources.len();
+                                let disabled = &ctx_d.data.borrow().disabled_sources;
+                                let enabled = ext
+                                    .sources
+                                    .iter()
+                                    .filter(|s| !disabled.contains(&s.id))
+                                    .count();
+                                if enabled < total {
+                                    format!("{enabled}/{total} sources")
+                                } else {
+                                    plural(total, "source")
+                                }
+                            };
                             let status = match (trusted, ext.loaded) {
-                                (true, true) => {
-                                    format!(
-                                        "Trusted • Loaded • {}",
-                                        plural(ext.sources.len(), "source")
-                                    )
-                                }
+                                (true, true) => format!("Trusted • Loaded • {source_summary}"),
                                 (true, false) => "Trusted • Not loaded".to_owned(),
-                                (false, true) => {
-                                    format!("Loaded • {}", plural(ext.sources.len(), "source"))
-                                }
+                                (false, true) => format!("Loaded • {source_summary}"),
                                 (false, false) => "Untrusted • click Trust & Load once".to_owned(),
                             };
                             let row = adw::ActionRow::builder()
@@ -1357,6 +2066,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                     "{} • v{} • {status}",
                                     ext.package_name, ext.version_name
                                 )))
+                                .css_classes(["kk-flat-row"])
                                 .build();
                             if ext.is_nsfw {
                                 row.add_suffix(&adult_pill());
@@ -1370,7 +2080,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                 "Trust & Load"
                             });
                             if !ext.loaded && !trusted {
-                                load_btn.add_css_class("suggested-action");
+                                load_btn.add_css_class("kk-cta");
                             }
                             load_btn.set_valign(gtk4::Align::Center);
                             buttons.add_widget(&load_btn);
@@ -1415,6 +2125,47 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                 );
                             });
                             row.add_suffix(&load_btn);
+
+                            let has_info = ext.loaded && !ext.sources.is_empty();
+                            let settings_btn =
+                                gtk4::Button::from_icon_name("emblem-system-symbolic");
+                            settings_btn.add_css_class("flat");
+                            settings_btn.set_valign(gtk4::Align::Center);
+                            settings_btn.set_tooltip_text(Some(if has_info {
+                                "Extension info & source settings"
+                            } else {
+                                "No sources loaded"
+                            }));
+                            let open_info: Rc<dyn Fn()> = {
+                                let ctx_s = ctx_d.clone();
+                                let ext_s = ext.clone();
+                                let self_s = Rc::clone(&self_c);
+                                Rc::new(move || {
+                                    let self_cb = Rc::clone(&self_s);
+                                    show_extension_info_pane(
+                                        &ctx_s,
+                                        ext_s.clone(),
+                                        Some(Rc::new(move || {
+                                            if let Some(f) = self_cb.borrow().as_ref() {
+                                                f();
+                                            }
+                                        })),
+                                    );
+                                })
+                            };
+                            {
+                                let open = Rc::clone(&open_info);
+                                settings_btn.connect_clicked(move |_| open());
+                            }
+                            settings_btn.set_opacity(if has_info { 1.0 } else { 0.0 });
+                            settings_btn.set_sensitive(has_info);
+                            settings_btn.set_can_target(has_info);
+                            row.add_suffix(&settings_btn);
+                            if has_info {
+                                row.set_activatable(true);
+                                let open = Rc::clone(&open_info);
+                                row.connect_activated(move |_| open());
+                            }
 
                             let untrust_btn = gtk4::Button::from_icon_name("kk-trust-symbolic");
                             untrust_btn.add_css_class("flat");
@@ -1528,6 +2279,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                     if let Ok(exts) = list_res {
                         *ctx_d.extensions.borrow_mut() = exts;
                         ctx_d.refresh_browse();
+                        ctx_d.recompute_extension_update_count();
                     }
                     let msg = if failed == 0 {
                         format!("Trusted & loaded {}", plural(ok, "extension"))
@@ -1560,6 +2312,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                         ctx_d.toast(&format!("Loaded {} extensions", loaded.len()));
                         *ctx_d.extensions.borrow_mut() = loaded;
                         ctx_d.refresh_browse();
+                        ctx_d.recompute_extension_update_count();
                         r_d();
                     }
                     Err(err) => ctx_d.toast(&format!("Spike load failed: {err}")),
@@ -1625,6 +2378,7 @@ fn built_in_row(ctx: &AppCtx, ext: &ExtensionInfo, buttons: &gtk4::SizeGroup) ->
             "Built-in • {}",
             plural(ext.sources.len(), "source")
         )))
+        .css_classes(["kk-flat-row"])
         .build();
     if ext.is_nsfw {
         row.add_suffix(&adult_pill());
@@ -1651,12 +2405,21 @@ fn built_in_row(ctx: &AppCtx, ext: &ExtensionInfo, buttons: &gtk4::SizeGroup) ->
     row
 }
 
-pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
-    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    root.set_margin_start(16);
-    root.set_margin_end(16);
-    root.set_margin_top(12);
-    root.set_margin_bottom(16);
+fn open_manage_repos_dialog(ctx: &AppCtx, on_change: Rc<dyn Fn()>) {
+    let dlg = adw::Dialog::builder()
+        .title("Extension Repositories")
+        .content_width(560)
+        .content_height(480)
+        .build();
+
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&adw::HeaderBar::new());
+
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    content.set_margin_top(16);
+    content.set_margin_bottom(16);
 
     let add_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let url_entry = gtk4::Entry::builder()
@@ -1665,53 +2428,32 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
         .build();
     let add_btn = gtk4::Button::builder()
         .label("Add Repo")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
-    let refresh_all_btn = gtk4::Button::with_label("Refresh All");
     add_bar.append(&url_entry);
     add_bar.append(&add_btn);
-    add_bar.append(&refresh_all_btn);
-    root.append(&add_bar);
+    content.append(&add_bar);
 
-    let repo_list = gtk4::ListBox::new();
-    repo_list.add_css_class("boxed-list");
-    repo_list.set_selection_mode(gtk4::SelectionMode::None);
-    root.append(&repo_list);
-
-    let filter_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let search = gtk4::SearchEntry::new();
-    search.set_placeholder_text(Some("Search available repo extensions…"));
-    search.set_width_chars(10);
-    search.set_hexpand(true);
-    let lang_entry = gtk4::Entry::builder()
-        .placeholder_text("Lang (en)")
-        .width_chars(8)
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
         .build();
-    filter_bar.append(&search);
-    filter_bar.append(&lang_entry);
-    root.append(&filter_bar);
-
-    let scroll = gtk4::ScrolledWindow::builder().vexpand(true).build();
-    let ext_list = gtk4::ListBox::new();
-    ext_list.add_css_class("boxed-list");
-    ext_list.set_selection_mode(gtk4::SelectionMode::None);
-    scroll.set_child(Some(&ext_list));
-    root.append(&scroll);
+    let repo_list = gtk4::ListBox::new();
+    repo_list.add_css_class("kk-flat-list");
+    repo_list.set_selection_mode(gtk4::SelectionMode::None);
+    scroll.set_child(Some(&repo_list));
+    content.append(&scroll);
 
     let render_ref: RefreshSlot = Rc::new(RefCell::new(None));
-    let render_fn: Rc<dyn Fn()> = {
+    let render_repos: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
         let repo_list = repo_list.clone();
-        let ext_list = ext_list.clone();
-        let search = search.clone();
-        let lang_entry = lang_entry.clone();
         let self_ref = Rc::clone(&render_ref);
+        let on_change = Rc::clone(&on_change);
         Rc::new(move || {
             while let Some(c) = repo_list.first_child() {
                 repo_list.remove(&c);
-            }
-            while let Some(c) = ext_list.first_child() {
-                ext_list.remove(&c);
             }
             let data = ctx_c.data.borrow();
             if data.repos.is_empty() {
@@ -1721,37 +2463,282 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
                         .subtitle("Paste a Mihon-compatible repository URL (index.min.json or index.pb) above.")
                         .build(),
                 );
-            } else {
-                for repo in &data.repos {
-                    let count = data
-                        .repo_cache
-                        .get(&repo.index_url)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-                    let row = adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(&repo.name))
-                        .subtitle(glib::markup_escape_text(&format!(
-                            "{} • {count} extensions",
-                            repo.index_url
-                        )))
-                        .build();
-                    let del = gtk4::Button::from_icon_name("kk-delete-symbolic");
-                    del.add_css_class("flat");
-                    del.set_valign(gtk4::Align::Center);
-                    let ctx_d = ctx_c.clone();
-                    let url_d = repo.index_url.clone();
-                    let self_d = Rc::clone(&self_ref);
-                    del.connect_clicked(move |_| {
-                        remove_repo(&mut ctx_d.data.borrow_mut(), &url_d);
-                        ctx_d.persist();
-                        if let Some(f) = self_d.borrow().as_ref() {
-                            f();
-                        }
-                    });
-                    row.add_suffix(&del);
-                    repo_list.append(&row);
-                }
+                return;
             }
+            for repo in &data.repos {
+                let count = data
+                    .repo_cache
+                    .get(&repo.index_url)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&repo.name))
+                    .subtitle(glib::markup_escape_text(&format!(
+                        "{} • {count} extensions",
+                        repo.index_url
+                    )))
+                    .css_classes(["kk-flat-row"])
+                    .build();
+                let del = gtk4::Button::from_icon_name("kk-delete-symbolic");
+                del.add_css_class("flat");
+                del.set_valign(gtk4::Align::Center);
+                let ctx_d = ctx_c.clone();
+                let url_d = repo.index_url.clone();
+                let self_d = Rc::clone(&self_ref);
+                let on_change_d = Rc::clone(&on_change);
+                del.connect_clicked(move |_| {
+                    remove_repo(&mut ctx_d.data.borrow_mut(), &url_d);
+                    ctx_d.persist();
+                    if let Some(f) = self_d.borrow().as_ref() {
+                        f();
+                    }
+                    on_change_d();
+                });
+                row.add_suffix(&del);
+                repo_list.append(&row);
+            }
+        })
+    };
+    *render_ref.borrow_mut() = Some(Rc::clone(&render_repos));
+
+    {
+        let btn = add_btn.clone();
+        url_entry.connect_activate(move |_| btn.emit_clicked());
+    }
+    {
+        let ctx_c = ctx.clone();
+        let entry = url_entry.clone();
+        let r = Rc::clone(&render_repos);
+        let on_change = Rc::clone(&on_change);
+        add_btn.connect_clicked(move |b| {
+            let raw = entry.text().trim().to_owned();
+            if raw.is_empty() {
+                return;
+            }
+            b.set_sensitive(false);
+            let ctx_d = ctx_c.clone();
+            let entry_c = entry.clone();
+            let r_d = Rc::clone(&r);
+            let on_change_d = Rc::clone(&on_change);
+            let bc = b.clone();
+            spawn_bg(
+                move || fetch_repo(&raw),
+                move |res| {
+                    bc.set_sensitive(true);
+                    match res {
+                        Ok((repo, entries)) => {
+                            let count = entries.len();
+                            let name = repo.name.clone();
+                            add_or_update_repo(&mut ctx_d.data.borrow_mut(), repo, entries);
+                            ctx_d.persist();
+                            entry_c.set_text("");
+                            ctx_d.toast(&format!("Added repo '{name}' ({count} extensions)"));
+                            r_d();
+                            on_change_d();
+                        }
+                        Err(err) => ctx_d.toast(&format!("Repo error: {err}")),
+                    }
+                },
+            );
+        });
+    }
+
+    render_repos();
+    tv.set_content(Some(&content));
+    dlg.set_child(Some(&tv));
+    dlg.present(Some(&ctx.window));
+}
+
+pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
+    root.set_margin_top(12);
+    root.set_margin_bottom(16);
+
+    let top_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let search = gtk4::SearchEntry::new();
+    search.set_placeholder_text(Some("Search available repo extensions…"));
+    search.set_width_chars(10);
+    search.set_hexpand(true);
+    let lang_entry = gtk4::Entry::builder()
+        .placeholder_text("Lang (en)")
+        .width_chars(8)
+        .build();
+    let manage_repos_btn = gtk4::Button::builder()
+        .label("Add Repo")
+        .css_classes(["kk-tnum"])
+        .build();
+    let refresh_all_btn = gtk4::Button::with_label("Refresh All");
+    top_bar.append(&search);
+    top_bar.append(&lang_entry);
+    top_bar.append(&manage_repos_btn);
+    top_bar.append(&refresh_all_btn);
+    root.append(&top_bar);
+
+    let body_stack = gtk4::Stack::new();
+    body_stack.set_vexpand(true);
+
+    let empty_btn = gtk4::Button::builder()
+        .label("Manage Repos…")
+        .css_classes(["kk-cta"])
+        .halign(gtk4::Align::Center)
+        .build();
+    let empty_page = adw::StatusPage::builder()
+        .icon_name("kk-repo-symbolic")
+        .title("No extension repositories added")
+        .description("Add a Mihon-compatible repository URL (index.min.json or index.pb) to browse and install extensions.")
+        .child(&empty_btn)
+        .build();
+    body_stack.add_named(&empty_page, Some("empty"));
+
+    let catalog_scroll = gtk4::ScrolledWindow::builder().vexpand(true).build();
+    let catalog_body = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    let updates_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    updates_section.set_visible(false);
+    let updates_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    updates_header.set_margin_end(12);
+    let updates_title_lbl = gtk4::Label::builder()
+        .label("Updates available (0)")
+        .css_classes(["heading", "kk-tnum"])
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    let update_all_btn = gtk4::Button::builder()
+        .label("Update All")
+        .css_classes(["kk-cta"])
+        .valign(gtk4::Align::Center)
+        .visible(false)
+        .build();
+    updates_header.append(&updates_title_lbl);
+    updates_header.append(&update_all_btn);
+    updates_section.append(&updates_header);
+
+    let updates_list = gtk4::ListBox::new();
+    updates_list.add_css_class("kk-flat-list");
+    updates_list.set_selection_mode(gtk4::SelectionMode::None);
+    updates_section.append(&updates_list);
+    catalog_body.append(&updates_section);
+
+    let ext_list = gtk4::ListBox::new();
+    ext_list.add_css_class("kk-flat-list");
+    ext_list.set_selection_mode(gtk4::SelectionMode::None);
+    catalog_body.append(&ext_list);
+
+    catalog_scroll.set_child(Some(&catalog_body));
+    body_stack.add_named(&catalog_scroll, Some("list"));
+    root.append(&body_stack);
+
+    let pending_updates: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    type RenderSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let render_slot: RenderSlot = Rc::new(RefCell::new(None));
+
+    let render_slot_row = Rc::clone(&render_slot);
+    let make_repo_row = move |ctx_c: &AppCtx,
+                              entry: RepoExtensionEntry,
+                              btn_label: &str,
+                              buttons: &gtk4::SizeGroup| {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&format!(
+                "{} [{}]",
+                entry.display_name(),
+                entry.lang
+            )))
+            .subtitle(glib::markup_escape_text(&format!(
+                "{} • v{} • {}",
+                entry.pkg, entry.version, entry.repo_name
+            )))
+            .css_classes(["kk-flat-row"])
+            .build();
+        if entry.nsfw != 0 {
+            row.add_suffix(&adult_pill());
+        }
+        let inst_btn = gtk4::Button::with_label(btn_label);
+        inst_btn.set_valign(gtk4::Align::Center);
+        buttons.add_widget(&inst_btn);
+        if btn_label != "Reinstall" {
+            inst_btn.add_css_class("kk-cta");
+        }
+        let sc = ctx_c.sidecar_client();
+        let dl_url = entry.apk_download_url();
+        let file_name = entry.apk_file_name();
+        let ctx_i = ctx_c.clone();
+        let is_update = btn_label == "Update";
+        let render_slot_r = Rc::clone(&render_slot_row);
+        inst_btn.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let sc = sc.clone();
+            let u = dl_url.clone();
+            let fnm = file_name.clone();
+            let ctx_id = ctx_i.clone();
+            let bc = b.clone();
+            let render_done = Rc::clone(&render_slot_r);
+            spawn_bg(
+                move || {
+                    sc.install_url(&u, &fnm)?;
+                    let list = sc.list_extensions().ok();
+                    Ok::<_, anyhow::Error>(list)
+                },
+                move |res| {
+                    bc.set_sensitive(true);
+                    match res {
+                        Ok(list_opt) => {
+                            bc.set_label("Installed");
+                            if let Some(exts) = list_opt {
+                                *ctx_id.extensions.borrow_mut() = exts;
+                                ctx_id.refresh_browse();
+                                ctx_id.recompute_extension_update_count();
+                            }
+                            ctx_id.toast("Extension downloaded and installed");
+                            if is_update && let Some(f) = render_done.borrow().as_ref() {
+                                f();
+                            }
+                        }
+                        Err(err) => ctx_id.toast(&format!("Install failed: {err}")),
+                    }
+                },
+            );
+        });
+        row.add_suffix(&inst_btn);
+        row
+    };
+
+    let render_fn: Rc<dyn Fn()> = {
+        let ctx_c = ctx.clone();
+        let updates_section = updates_section.clone();
+        let updates_title_lbl = updates_title_lbl.clone();
+        let update_all_btn = update_all_btn.clone();
+        let updates_list = updates_list.clone();
+        let ext_list = ext_list.clone();
+        let pending_updates = Rc::clone(&pending_updates);
+        let search = search.clone();
+        let lang_entry = lang_entry.clone();
+        let manage_repos_btn = manage_repos_btn.clone();
+        let body_stack = body_stack.clone();
+        Rc::new(move || {
+            while let Some(c) = updates_list.first_child() {
+                updates_list.remove(&c);
+            }
+            while let Some(c) = ext_list.first_child() {
+                ext_list.remove(&c);
+            }
+            pending_updates.borrow_mut().clear();
+
+            let data = ctx_c.data.borrow();
+            let repo_count = data.repos.len();
+            if repo_count == 0 {
+                drop(data);
+                manage_repos_btn.set_label("Add Repo");
+                manage_repos_btn.add_css_class("kk-cta");
+                updates_section.set_visible(false);
+                body_stack.set_visible_child_name("empty");
+                ctx_c.recompute_extension_update_count();
+                return;
+            }
+            manage_repos_btn.set_label(&format!("Repos ({repo_count})"));
+            manage_repos_btn.remove_css_class("kk-cta");
+            body_stack.set_visible_child_name("list");
 
             let q = search.text().trim().to_lowercase();
             let lang = lang_entry.text().trim().to_lowercase();
@@ -1782,106 +2769,113 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
                     .to_lowercase()
                     .cmp(&b.display_name().to_lowercase())
             });
-            let buttons = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
-            for entry in entries.into_iter().take(150) {
-                let installed_ver = installed_pkgs.get(&entry.pkg).copied();
-                let btn_label = match installed_ver {
-                    Some(v) if entry.code > v => "Update",
-                    Some(_) => "Reinstall",
-                    None => "Install",
-                };
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&format!(
-                        "{} [{}]",
-                        entry.display_name(),
-                        entry.lang
-                    )))
-                    .subtitle(glib::markup_escape_text(&format!(
-                        "{} • v{} • {}",
-                        entry.pkg, entry.version, entry.repo_name
-                    )))
-                    .build();
-                if entry.nsfw != 0 {
-                    row.add_suffix(&adult_pill());
+
+            let mut updates: Vec<RepoExtensionEntry> = Vec::new();
+            let mut catalog: Vec<RepoExtensionEntry> = Vec::new();
+            for entry in entries {
+                if installed_pkgs
+                    .get(&entry.pkg)
+                    .copied()
+                    .is_some_and(|v| entry.code > v)
+                {
+                    updates.push(entry);
+                } else {
+                    catalog.push(entry);
                 }
-                let inst_btn = gtk4::Button::with_label(btn_label);
-                inst_btn.set_valign(gtk4::Align::Center);
-                buttons.add_widget(&inst_btn);
-                if btn_label != "Reinstall" {
-                    inst_btn.add_css_class("suggested-action");
-                }
-                let sc = ctx_c.sidecar_client();
-                let dl_url = entry.apk_download_url();
-                let file_name = entry.apk_file_name();
-                let ctx_i = ctx_c.clone();
-                inst_btn.connect_clicked(move |b| {
-                    b.set_sensitive(false);
-                    let sc = sc.clone();
-                    let u = dl_url.clone();
-                    let fnm = file_name.clone();
-                    let ctx_id = ctx_i.clone();
-                    let bc = b.clone();
-                    spawn_bg(
-                        move || {
-                            sc.install_url(&u, &fnm)?;
-                            let list = sc.list_extensions().ok();
-                            Ok::<_, anyhow::Error>(list)
-                        },
-                        move |res| {
-                            bc.set_sensitive(true);
-                            match res {
-                                Ok(list_opt) => {
-                                    bc.set_label("Installed");
-                                    if let Some(exts) = list_opt {
-                                        *ctx_id.extensions.borrow_mut() = exts;
-                                        ctx_id.refresh_browse();
-                                    }
-                                    ctx_id.toast("Extension downloaded and installed");
-                                }
-                                Err(err) => ctx_id.toast(&format!("Install failed: {err}")),
-                            }
-                        },
-                    );
-                });
-                row.add_suffix(&inst_btn);
-                ext_list.append(&row);
             }
+
+            let buttons = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
+
+            if updates.is_empty() {
+                updates_section.set_visible(false);
+            } else {
+                updates_section.set_visible(true);
+                updates_title_lbl.set_label(&format!("Updates available ({})", updates.len()));
+                let show_all = updates.len() > 1;
+                update_all_btn.set_visible(show_all);
+                if show_all {
+                    buttons.add_widget(&update_all_btn);
+                }
+                let mut queue = pending_updates.borrow_mut();
+                for entry in updates {
+                    queue.push((entry.apk_download_url(), entry.apk_file_name()));
+                    updates_list.append(&make_repo_row(&ctx_c, entry, "Update", &buttons));
+                }
+            }
+
+            ext_list.set_visible(!catalog.is_empty());
+            for entry in catalog.into_iter().take(150) {
+                let btn_label = if installed_pkgs.contains_key(&entry.pkg) {
+                    "Reinstall"
+                } else {
+                    "Install"
+                };
+                ext_list.append(&make_repo_row(&ctx_c, entry, btn_label, &buttons));
+            }
+            ctx_c.recompute_extension_update_count();
         })
     };
-    *render_ref.borrow_mut() = Some(Rc::clone(&render_fn));
+    *render_slot.borrow_mut() = Some(Rc::clone(&render_fn));
 
     {
         let ctx_c = ctx.clone();
-        let entry = url_entry.clone();
-        let r = Rc::clone(&render_fn);
-        add_btn.connect_clicked(move |b| {
-            let raw = entry.text().trim().to_owned();
-            if raw.is_empty() {
+        let pending_updates = Rc::clone(&pending_updates);
+        let render_fn = Rc::clone(&render_fn);
+        update_all_btn.connect_clicked(move |b| {
+            let queue = pending_updates.borrow().clone();
+            if queue.is_empty() {
                 return;
             }
             b.set_sensitive(false);
+            b.set_label("Updating…");
+            let sc = ctx_c.sidecar_client();
             let ctx_d = ctx_c.clone();
-            let entry_c = entry.clone();
-            let r_d = Rc::clone(&r);
             let bc = b.clone();
+            let render_d = Rc::clone(&render_fn);
             spawn_bg(
-                move || fetch_repo(&raw),
-                move |res| {
-                    bc.set_sensitive(true);
-                    match res {
-                        Ok((repo, entries)) => {
-                            let count = entries.len();
-                            let name = repo.name.clone();
-                            add_or_update_repo(&mut ctx_d.data.borrow_mut(), repo, entries);
-                            ctx_d.persist();
-                            entry_c.set_text("");
-                            ctx_d.toast(&format!("Added repo '{name}' ({count} extensions)"));
-                            r_d();
+                move || {
+                    let mut ok = 0usize;
+                    let mut fail = 0usize;
+                    for (url, file_name) in queue {
+                        match sc.install_url(&url, &file_name) {
+                            Ok(_) => ok += 1,
+                            Err(_) => fail += 1,
                         }
-                        Err(err) => ctx_d.toast(&format!("Repo error: {err}")),
                     }
+                    let list = sc.list_extensions().ok();
+                    (ok, fail, list)
+                },
+                move |(ok, fail, list_opt)| {
+                    bc.set_sensitive(true);
+                    bc.set_label("Update All");
+                    if let Some(exts) = list_opt {
+                        *ctx_d.extensions.borrow_mut() = exts;
+                        ctx_d.refresh_browse();
+                        ctx_d.recompute_extension_update_count();
+                    }
+                    if fail == 0 {
+                        ctx_d.toast(&format!("Updated {ok} extensions"));
+                    } else {
+                        ctx_d.toast(&format!("Updated {ok} extensions, {fail} failed"));
+                    }
+                    render_d();
                 },
             );
+        });
+    }
+
+    {
+        let ctx_c = ctx.clone();
+        let r = Rc::clone(&render_fn);
+        manage_repos_btn.connect_clicked(move |_| {
+            open_manage_repos_dialog(&ctx_c, Rc::clone(&r));
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let r = Rc::clone(&render_fn);
+        empty_btn.connect_clicked(move |_| {
+            open_manage_repos_dialog(&ctx_c, Rc::clone(&r));
         });
     }
     {
@@ -1937,4 +2931,72 @@ pub fn build_repos_view(ctx: &AppCtx) -> gtk4::Box {
 /// Plugins manager view: install/inspect KomaKit plugin APKs (e.g. Fukidashi).
 pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
     crate::ui::plugins::build_plugins_view(ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_select_summary_formats_all_cases() {
+        let entries = vec![
+            "English".to_owned(),
+            "Japanese".to_owned(),
+            "French".to_owned(),
+            "German".to_owned(),
+            "Spanish".to_owned(),
+        ];
+        let values = vec![
+            "en".to_owned(),
+            "ja".to_owned(),
+            "fr".to_owned(),
+            "de".to_owned(),
+            "es".to_owned(),
+        ];
+
+        // Empty
+        let empty = BTreeSet::new();
+        assert_eq!(
+            format_multi_select_summary(&empty, &entries, &values, None),
+            "None selected"
+        );
+        assert_eq!(
+            format_multi_select_summary(&empty, &entries, &values, Some("Filter by language")),
+            "None selected • Filter by language"
+        );
+        assert_eq!(
+            format_multi_select_summary(&empty, &entries, &values, Some("Selected: %s")),
+            "None selected"
+        );
+
+        // 1 item
+        let one: BTreeSet<String> = ["en".to_owned()].into_iter().collect();
+        assert_eq!(
+            format_multi_select_summary(&one, &entries, &values, None),
+            "English"
+        );
+
+        // 3 items
+        let three: BTreeSet<String> = ["en".to_owned(), "fr".to_owned(), "ja".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            format_multi_select_summary(&three, &entries, &values, None),
+            "English, French, Japanese"
+        );
+
+        // 5 items truncation (BTreeSet sorted order: de, en, es, fr, ja)
+        let five: BTreeSet<String> = values.iter().cloned().collect();
+        assert_eq!(
+            format_multi_select_summary(&five, &entries, &values, None),
+            "German, English, Spanish, + 2 more"
+        );
+
+        // Unknown value fallback
+        let unknown: BTreeSet<String> = ["zz".to_owned()].into_iter().collect();
+        assert_eq!(
+            format_multi_select_summary(&unknown, &entries, &values, None),
+            "zz"
+        );
+    }
 }

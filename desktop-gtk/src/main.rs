@@ -17,7 +17,7 @@ mod store;
 mod ui;
 mod update;
 
-use crate::app::{AppCtx, Route, start_extension_loader};
+use crate::app::{AppCtx, Route, spawn_bg, start_extension_loader};
 use crate::sidecar::SidecarClient;
 use crate::store::{StateStore, default_home_dir};
 use crate::ui::browse::{
@@ -125,14 +125,18 @@ fn build_ui(app: &adw::Application) {
         .height_request(320)
         .content(&toast_overlay)
         .build();
+    if initial.prefs.dark_theme {
+        window.add_css_class("kk-dark");
+    }
 
     let status_label = gtk4::Label::new(Some("Sidecar idle"));
     status_label.set_xalign(0.0);
     status_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    status_label.add_css_class("status-pill");
-    status_label.set_margin_start(10);
-    status_label.set_margin_end(10);
-    status_label.set_margin_bottom(10);
+    status_label.add_css_class("kk-sidebar-status");
+    status_label.set_margin_start(8);
+    status_label.set_margin_end(8);
+    status_label.set_margin_top(6);
+    status_label.set_margin_bottom(8);
 
     // Right-hand inline detail/reader pane inside a draggable Paned split.
     let details_slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -213,6 +217,8 @@ fn build_ui(app: &adw::Application) {
         refresh_downloads_cb: Rc::new(RefCell::new(None)),
         toggle_sidebar_cb: Rc::new(RefCell::new(None)),
         sync_layout_cb: Rc::new(RefCell::new(None)),
+        set_extensions_badge_cb: Rc::new(RefCell::new(None)),
+        set_plugins_badge_cb: Rc::new(RefCell::new(None)),
         reader_title: Rc::new(RefCell::new(None)),
         active_download: Rc::new(RefCell::new(None)),
         pending_global_query: Rc::new(RefCell::new(None)),
@@ -233,7 +239,7 @@ fn build_ui(app: &adw::Application) {
     let settings = build_settings_view(&ctx);
 
     content_stack.add_named(&library.widget, Some("library"));
-    content_stack.add_named(&updates, Some("updates"));
+    content_stack.add_named(&updates.widget, Some("updates"));
     content_stack.add_named(&history.widget, Some("history"));
     content_stack.add_named(&downloads.widget, Some("downloads"));
     content_stack.add_named(&browse.widget, Some("browse"));
@@ -246,6 +252,7 @@ fn build_ui(app: &adw::Application) {
     content_stack.set_visible_child_name("library");
 
     let content_header = adw::HeaderBar::new();
+    content_header.add_css_class("kk-headerbar");
     content_header.set_show_start_title_buttons(false);
     let content_title = adw::WindowTitle::new("Library", "KomaKit Desktop");
     content_header.set_title_widget(Some(&content_title));
@@ -281,14 +288,19 @@ fn build_ui(app: &adw::Application) {
 
     // Sidebar navigation
     let sidebar_tv = adw::ToolbarView::new();
+    sidebar_tv.add_css_class("kk-sidebar");
     let sidebar_header = adw::HeaderBar::new();
+    sidebar_header.add_css_class("kk-headerbar");
+    sidebar_header.add_css_class("kk-sidebar-header");
     sidebar_header.set_show_end_title_buttons(false);
     sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("KomaKit", "")));
     sidebar_tv.add_top_bar(&sidebar_header);
 
     let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    sidebar_box.add_css_class("kk-sidebar");
     let nav_list = gtk4::ListBox::new();
     nav_list.add_css_class("navigation-sidebar");
+    nav_list.add_css_class("kk-nav-list");
     nav_list.set_vexpand(true);
 
     let items = [
@@ -304,15 +316,54 @@ fn build_ui(app: &adw::Application) {
         ("stats", "Statistics", "kk-stats-symbolic"),
         ("settings", "Settings", "kk-settings-symbolic"),
     ];
-    for (_, label, icon) in items {
-        let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-        row_box.set_margin_start(6);
-        row_box.set_margin_end(6);
-        row_box.set_margin_top(6);
-        row_box.set_margin_bottom(6);
-        row_box.append(&gtk4::Image::from_icon_name(icon));
-        row_box.append(&gtk4::Label::new(Some(label)));
-        nav_list.append(&row_box);
+    for (id, label, icon) in items {
+        let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        row_box.set_valign(gtk4::Align::Center);
+        let bar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        bar.set_size_request(3, 18);
+        bar.set_valign(gtk4::Align::Center);
+        bar.add_css_class("kk-nav-row-bar");
+        row_box.append(&bar);
+
+        let img = gtk4::Image::from_icon_name(icon);
+        img.set_pixel_size(16);
+        img.set_margin_end(10);
+        row_box.append(&img);
+
+        let lbl = gtk4::Label::new(Some(label));
+        lbl.set_xalign(0.0);
+        lbl.set_hexpand(true);
+        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        row_box.append(&lbl);
+
+        if matches!(id, "extensions" | "plugins") {
+            let badge = gtk4::Label::builder()
+                .css_classes(["kk-nav-badge", "kk-tnum"])
+                .valign(gtk4::Align::Center)
+                .visible(false)
+                .build();
+            row_box.append(&badge);
+            let slot = if id == "extensions" {
+                &ctx.set_extensions_badge_cb
+            } else {
+                &ctx.set_plugins_badge_cb
+            };
+            *slot.borrow_mut() = Some(Box::new(move |count: usize| {
+                if count > 0 {
+                    badge.set_label(&count.to_string());
+                    badge.set_visible(true);
+                } else {
+                    badge.set_visible(false);
+                }
+            }));
+        }
+
+        let row = gtk4::ListBoxRow::builder().child(&row_box).build();
+        row.add_css_class("kk-nav-row");
+        if matches!(id, "browse" | "plugins") {
+            row.add_css_class("kk-nav-group-start");
+        }
+        nav_list.append(&row);
     }
     if let Some(first) = nav_list.row_at_index(0) {
         nav_list.select_row(Some(&first));
@@ -325,7 +376,7 @@ fn build_ui(app: &adw::Application) {
     let split = adw::OverlaySplitView::builder()
         .sidebar(&sidebar_tv)
         .content(&content_tv)
-        .min_sidebar_width(180.0)
+        .min_sidebar_width(220.0)
         .max_sidebar_width(220.0)
         .pin_sidebar(false)
         .show_sidebar(true)
@@ -613,9 +664,68 @@ fn build_ui(app: &adw::Application) {
     }
 
     start_extension_loader(&ctx);
+    start_update_badge_checks(&ctx);
     resume_downloads(&ctx);
 
+    {
+        let ctx_auto = ctx.clone();
+        let trigger = Rc::clone(&updates.trigger_check);
+        gtk4::glib::timeout_add_seconds_local_once(6, move || {
+            let (schedule, last_ms) = {
+                let d = ctx_auto.data.borrow();
+                (d.prefs.library_auto_update, d.prefs.last_library_update_ms)
+            };
+            let due = match schedule {
+                crate::model::LibraryAutoUpdate::Off => false,
+                crate::model::LibraryAutoUpdate::OnStartup => true,
+                other => other.interval_ms().is_some_and(|interval| {
+                    crate::store::now_ms().saturating_sub(last_ms) >= interval
+                }),
+            };
+            if due {
+                trigger(true);
+            }
+        });
+    }
+    {
+        let ctx_auto = ctx.clone();
+        let trigger = Rc::clone(&updates.trigger_check);
+        gtk4::glib::timeout_add_seconds_local(300, move || {
+            let (schedule, last_ms) = {
+                let d = ctx_auto.data.borrow();
+                (d.prefs.library_auto_update, d.prefs.last_library_update_ms)
+            };
+            if schedule
+                .interval_ms()
+                .is_some_and(|interval| crate::store::now_ms().saturating_sub(last_ms) >= interval)
+            {
+                trigger(true);
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
+    }
+
     window.present();
+    #[cfg(debug_assertions)]
+    if let Ok(view) = std::env::var("KOMAKIT_QA_VIEW") {
+        let ctx_qa = ctx.clone();
+        let nav_qa = nav_list.clone();
+        gtk4::glib::idle_add_local_once(move || match view.as_str() {
+            "details" => {
+                if let Some(m) = ctx_qa.data.borrow().library.first().cloned() {
+                    ctx_qa.open_details(m);
+                }
+            }
+            "updates" => nav_qa.select_row(nav_qa.row_at_index(1).as_ref()),
+            "history" => nav_qa.select_row(nav_qa.row_at_index(2).as_ref()),
+            "downloads" => nav_qa.select_row(nav_qa.row_at_index(3).as_ref()),
+            "browse" => nav_qa.select_row(nav_qa.row_at_index(4).as_ref()),
+            "plugins" => nav_qa.select_row(nav_qa.row_at_index(8).as_ref()),
+            "stats" => nav_qa.select_row(nav_qa.row_at_index(9).as_ref()),
+            "settings" => nav_qa.select_row(nav_qa.row_at_index(10).as_ref()),
+            _ => {}
+        });
+    }
     let renderer = window.renderer().map(|renderer| renderer.type_().name());
     tracing::info!("renderer: {}", renderer.unwrap_or("none"));
     if let Some(recovery) = recovery {
@@ -627,6 +737,76 @@ fn build_ui(app: &adw::Application) {
         toast_overlay.add_toast(toast);
     }
     crate::ui::app_updates::check_on_startup(&ctx);
+}
+
+/// Refreshes the sidebar update badges for installed extensions and plugins after startup.
+fn start_update_badge_checks(ctx: &AppCtx) {
+    let ctx_wait = ctx.clone();
+    let attempts = Cell::new(0u32);
+    gtk4::glib::timeout_add_seconds_local(1, move || {
+        attempts.set(attempts.get() + 1);
+        let ready = ctx_wait.sidecar_client().spawn_generation() > 0
+            && ctx_wait.status_label.text().starts_with("Sidecar ready");
+        if !ready {
+            return if attempts.get() >= 60 {
+                gtk4::glib::ControlFlow::Break
+            } else {
+                gtk4::glib::ControlFlow::Continue
+            };
+        }
+
+        ctx_wait.recompute_extension_update_count();
+
+        if ctx_wait.data.borrow().prefs.auto_check_plugin_updates {
+            let sc = ctx_wait.sidecar_client();
+            let ctx_p = ctx_wait.clone();
+            spawn_bg(
+                move || match sc.plugin_list() {
+                    Ok(plugins) => plugins
+                        .into_iter()
+                        .filter(|p| p.updatable)
+                        .filter(|p| {
+                            sc.plugin_check_update(&p.package_name)
+                                .is_ok_and(|check| check.has_update)
+                        })
+                        .count(),
+                    Err(_) => 0,
+                },
+                move |count| {
+                    ctx_p.set_plugins_update_count(count);
+                },
+            );
+        }
+
+        gtk4::glib::ControlFlow::Break
+    });
+
+    let (auto_ext, urls) = {
+        let d = ctx.data.borrow();
+        let urls: Vec<String> = d.repos.iter().map(|r| r.index_url.clone()).collect();
+        (d.prefs.auto_check_extension_updates, urls)
+    };
+    if auto_ext && !urls.is_empty() {
+        let ctx_ext = ctx.clone();
+        spawn_bg(
+            move || {
+                urls.into_iter()
+                    .map(|u| crate::repos::fetch_repo(&u))
+                    .collect::<Vec<_>>()
+            },
+            move |results| {
+                let mut any_ok = false;
+                for (repo, entries) in results.into_iter().flatten() {
+                    crate::store::add_or_update_repo(&mut ctx_ext.data.borrow_mut(), repo, entries);
+                    any_ok = true;
+                }
+                if any_ok {
+                    ctx_ext.persist();
+                }
+                ctx_ext.recompute_extension_update_count();
+            },
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

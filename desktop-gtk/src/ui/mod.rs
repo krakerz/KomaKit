@@ -13,6 +13,7 @@ pub mod icons;
 pub mod library;
 #[allow(dead_code)]
 pub mod markdown;
+pub mod migrate;
 pub mod plugin_overlay;
 pub mod plugins;
 pub mod reader;

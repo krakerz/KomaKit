@@ -2,6 +2,37 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.4.0] — 2026-12-27
+
+### Added
+- Library filters (`Unread`, `Downloaded`, `Completed`), extended sorting (`Unread count`, `Latest chapter`), unread/downloaded cover badges, and a "No matching titles" reset state
+- Library multi-select mode (`Select` toggle or `Ctrl+Click`) with bulk actions for Categories, Mark Read/Unread, Download Unread, and Remove
+- Chapter filters (`Unread`, `Downloaded`, `Bookmarked`, scanlator), chapter bookmarks, per-chapter "Mark previous as read/unread" and "Delete download", and chapter multi-select bulk actions on Details
+- Per-manga reader overrides (`Reader Settings` for reading mode, direction, and scaling) and custom cover picker with reset
+- Automatic/scheduled background library updates (`Off`, `On startup`, `Every 6/12/24 hours` in Settings → Library Updates) with persisted recent updates in the Updates view
+- Startup auto-check toggles for extension and plugin updates (`Settings → Extension & Plugin Updates`) with live numeric update badges on **Extensions** and **Plugins** in the sidebar
+- Category options in `Settings → Categories`: **Hide Default category** toggle (hides the `Default` tab in Library) and **Default category for new titles** dropdown (automatically assigns newly added manga to the chosen category), plus a refreshed tag/label category icon
+- Source migration dialog (`Migrate` on Details) to move a library title to another installed source while transferring categories, read progress, bookmarks, reader overrides, and custom cover
+- Reader page scrubber slider in the bottom bar (with RTL support), in-reader `Chapters` jump popover, two-page spread `Offset` toggle, and page actions (`Save current page…` / `Copy current page`)
+- Reader zoom & pan (`−`/`100%`/`+` controls, `Ctrl+Scroll`, double-click zoom toggle, drag-to-pan when zoomed, and `+`/`-`/`0` keys), reader background color (`Dark` / `Black` / `Gray` / `White`), and configurable webtoon side padding (`0%`–`25%`) in both the reader menu and Settings → Reader
+- Extension Info & Source Settings right-hand pane for loaded extensions (matching Android's per-source/per-language enable/disable toggles, `Enable All` / `Disable All`, quick language filter, and per-source settings with in-pane navigation, categories, switches/checkboxes, lists, multi-select lists, text entries, clickable action rows, and `%s` summary formatting); disabled sources are hidden from Browse, Global Search, and Migrate
+- Compact Extension Repos layout: moved repo URL management and configured repository list into a `Repos (N)` dialog so the searchable catalog always keeps full vertical space, and separated available extension updates into a dedicated top "Updates available (N)" section with single-click `Update` and `Update All`
+- "Re-translate all pages in chapter" button in the reader plugin toolbar (prioritizing visible pages first), customizable `Re-translate all pages` keyboard shortcut (`Shift+R` by default in Settings → Keyboard Shortcuts), and click-to-retry on failed translation status dots
+
+### Changed
+- Full-app desktop redesign (`ink-charcoal` palette `#0d0e11`–`#292d37` with muted persimmon `#df8b57` accent, `4px` corners everywhere, flat borderless standalone rows replacing `boxed-list` cards and `999px` pills, grouped `220px` sidebar with `3px` active indicator bar, constant-height `48px` header bar, tabular numerals across all counts/versions/stats, `2px` reading-progress edge bar on library covers, and a flat Details spotlight header with uniform-height chapter rows)
+- Plugin Settings, Extension Info, and Browse's Extension Settings now open in the non-dimmed right-hand side pane (replacing the Details pane when open) instead of dimmed modal popups
+- Removed redundant `Continue` / `Re-read` buttons and `Done` badges from History rows, removed the redundant `Downloaded` badge from completed Downloads rows, and matched the Browse `18+` toolbar tag height to adjacent dropdowns
+- Plugin overlay borders around translated text boxes are now disabled by default (matching the Android app; still toggleable in Settings → Reader)
+- Restyled library cover unread, downloaded, and selection badges as crisp `4px`-corner dark segmented tags with tabular numerals
+- Moved the reader `Chapters` button into the right-side reader toolbar (left of the plugin/mode controls) and redesigned its popover as a flat dark `4px`-corner sheet with tabular chapter counts, inline search filtering, auto-scroll to the active chapter, and uniform single-line rows
+
+### Fixed
+- Pressing `Escape` in the translation box dialog now closes it reliably even after clicking "Re-translate"
+- Two-page spread now translates and re-translates both visible pages together (fixing raw extension `page.index` mismatches), renders both pages flush edge-to-edge with no center gap in `Fit page` mode, preserves force-refresh for still-decoding pages, and automatically retries once on transient translation plugin failures
+- Automatic chapter-wide translation (`prefetch_chapter` plugin setting, e.g. Fukidashi's "Translate whole chapter") now prefetches and translates all pages in the chapter in single-page and two-page spread modes as well as webtoon mode, prioritizing visible pages first
+- Resuming a chapter from History (or opening a single-chapter view on a cold cache) now loads or hydrates the full chapter list in the background so Prev/Next Chapter navigation and the in-reader Chapters jump list work properly
+
 ## [Desktop 0.3.0] — 2026-12-27
 
 ### Added

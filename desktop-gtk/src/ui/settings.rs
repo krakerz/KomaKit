@@ -1,7 +1,11 @@
 //! Settings view with Categories CRUD, Appearance, Reader defaults, and Sidecar controls.
 
 use crate::app::{AppCtx, RefreshSlot, spawn_bg};
-use crate::model::{BrowserStatus, LocalDir, ReaderMode, ReaderScale, ReadingDirection};
+use crate::model::{
+    BrowserStatus, LibraryAutoUpdate, LocalDir, ReaderBackground, ReaderMode, ReaderScale,
+    ReadingDirection, WEBTOON_SIDE_PADDING_OPTIONS, webtoon_side_padding_from_index,
+    webtoon_side_padding_index,
+};
 use crate::shortcuts::{self, KeyCombo, ShortcutAction};
 use crate::store::{add_category, delete_category, move_category, rename_category};
 use crate::ui::{open_folder, wrap_row};
@@ -9,11 +13,23 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
+pub fn build_settings_view(ctx: &AppCtx) -> gtk4::ScrolledWindow {
+    let scroller = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 24);
+    page.set_hexpand(true);
+    page.set_margin_start(20);
+    page.set_margin_end(20);
+    page.set_margin_top(20);
+    page.set_margin_bottom(24);
+    scroller.set_child(Some(&page));
 
     // Appearance group
     let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
@@ -32,6 +48,11 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
             } else {
                 adw::ColorScheme::ForceLight
             });
+            if dark {
+                ctx_c.window.add_css_class("kk-dark");
+            } else {
+                ctx_c.window.remove_css_class("kk-dark");
+            }
         });
     }
     appearance.add(&dark_row);
@@ -48,7 +69,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         });
     }
     appearance.add(&nsfw_row);
-    page.add(&appearance);
+    page.append(&appearance);
 
     // Reader group
     let reader_group = adw::PreferencesGroup::builder().title("Reader").build();
@@ -155,10 +176,123 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         });
     }
     reader_group.add(&borders_row);
-    page.add(&reader_group);
-    page.add(&shortcuts_group(ctx));
-    page.add(&local_source_group(ctx));
-    page.add(&browser_group(ctx));
+
+    let bg_labels: Vec<&str> = ReaderBackground::ALL.iter().map(|bg| bg.label()).collect();
+    let bg_model = gtk4::StringList::new(&bg_labels);
+    let bg_row = adw::ComboRow::builder()
+        .title("Reader background")
+        .model(&bg_model)
+        .selected(ctx.data.borrow().prefs.reader_background.to_index() as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        bg_row.connect_selected_notify(move |r| {
+            let bg = ReaderBackground::from_index(r.selected() as usize);
+            ctx_c.data.borrow_mut().prefs.reader_background = bg;
+            ctx_c.persist();
+        });
+    }
+    reader_group.add(&bg_row);
+
+    let pad_labels: Vec<String> = WEBTOON_SIDE_PADDING_OPTIONS
+        .iter()
+        .map(|pct| format!("{pct}%"))
+        .collect();
+    let pad_label_refs: Vec<&str> = pad_labels.iter().map(String::as_str).collect();
+    let pad_model = gtk4::StringList::new(&pad_label_refs);
+    let pad_row = adw::ComboRow::builder()
+        .title("Webtoon side padding")
+        .model(&pad_model)
+        .selected(webtoon_side_padding_index(ctx.data.borrow().prefs.webtoon_side_padding) as u32)
+        .build();
+    pad_row.add_css_class("kk-tnum");
+    {
+        let ctx_c = ctx.clone();
+        pad_row.connect_selected_notify(move |r| {
+            let pct = webtoon_side_padding_from_index(r.selected() as usize);
+            ctx_c.data.borrow_mut().prefs.webtoon_side_padding = pct;
+            ctx_c.persist();
+        });
+    }
+    reader_group.add(&pad_row);
+
+    page.append(&reader_group);
+    page.append(&shortcuts_group(ctx));
+    page.append(&local_source_group(ctx));
+    page.append(&browser_group(ctx));
+
+    // Library Updates schedule group
+    let updates_group = adw::PreferencesGroup::builder()
+        .title("Library Updates")
+        .build();
+    let auto_labels: Vec<&str> = LibraryAutoUpdate::ALL.iter().map(|v| v.label()).collect();
+    let auto_model = gtk4::StringList::new(&auto_labels);
+    let auto_row = adw::ComboRow::builder()
+        .title("Automatic library updates")
+        .subtitle("Checks your library for new chapters in the background")
+        .model(&auto_model)
+        .selected(ctx.data.borrow().prefs.library_auto_update.to_index() as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        auto_row.connect_selected_notify(move |r| {
+            let schedule = LibraryAutoUpdate::from_index(r.selected() as usize);
+            ctx_c.data.borrow_mut().prefs.library_auto_update = schedule;
+            ctx_c.persist();
+        });
+    }
+    updates_group.add(&auto_row);
+
+    let last_ms = ctx.data.borrow().prefs.last_library_update_ms;
+    let last_str = if last_ms == 0 {
+        "Never".to_owned()
+    } else {
+        glib::DateTime::from_unix_utc((last_ms / 1000) as i64)
+            .and_then(|dt| dt.to_local())
+            .and_then(|dt| dt.format("%Y-%m-%d %H:%M"))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| "Never".to_owned())
+    };
+    let last_row = adw::ActionRow::builder()
+        .title("Last update check")
+        .subtitle(last_str)
+        .build();
+    last_row.add_css_class("kk-tnum");
+    updates_group.add(&last_row);
+    page.append(&updates_group);
+
+    let ext_plugin_updates_group = adw::PreferencesGroup::builder()
+        .title("Extension &amp; Plugin Updates")
+        .description(
+            "Automatically check for updates in the background and show counts in the sidebar.",
+        )
+        .build();
+    let auto_ext_row = adw::SwitchRow::builder()
+        .title("Auto-check extension updates on startup")
+        .active(ctx.data.borrow().prefs.auto_check_extension_updates)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        auto_ext_row.connect_active_notify(move |r| {
+            ctx_c.data.borrow_mut().prefs.auto_check_extension_updates = r.is_active();
+            ctx_c.persist();
+        });
+    }
+    ext_plugin_updates_group.add(&auto_ext_row);
+
+    let auto_plugin_row = adw::SwitchRow::builder()
+        .title("Auto-check plugin updates on startup")
+        .active(ctx.data.borrow().prefs.auto_check_plugin_updates)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        auto_plugin_row.connect_active_notify(move |r| {
+            ctx_c.data.borrow_mut().prefs.auto_check_plugin_updates = r.is_active();
+            ctx_c.persist();
+        });
+    }
+    ext_plugin_updates_group.add(&auto_plugin_row);
+    page.append(&ext_plugin_updates_group);
 
     // Categories management group (matches Android KomaKit categories settings)
     let cats_group = adw::PreferencesGroup::builder()
@@ -168,6 +302,28 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         )
         .build();
 
+    let hide_default_row = adw::SwitchRow::builder()
+        .title("Hide Default category")
+        .subtitle("Hide the Default (uncategorized) tab in Library")
+        .active(ctx.data.borrow().prefs.hide_default_category)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        hide_default_row.connect_active_notify(move |r| {
+            ctx_c.data.borrow_mut().prefs.hide_default_category = r.is_active();
+            ctx_c.persist();
+            ctx_c.refresh_library();
+        });
+    }
+    cats_group.add(&hide_default_row);
+
+    let default_cat_row = adw::ComboRow::builder()
+        .title("Default category for new titles")
+        .subtitle("Automatically assign newly added manga to this category")
+        .model(&gtk4::StringList::new(&["Default (None)"]))
+        .build();
+    cats_group.add(&default_cat_row);
+
     let add_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let add_entry = gtk4::Entry::builder()
         .placeholder_text("New category name…")
@@ -176,7 +332,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         .build();
     let add_btn = gtk4::Button::builder()
         .label("Add")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     add_box.append(&add_entry);
     add_box.append(&add_btn);
@@ -185,15 +341,46 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     cats_group.add(&add_row);
 
     let cats_list = gtk4::ListBox::new();
-    cats_list.add_css_class("boxed-list");
+    cats_list.add_css_class("kk-flat-list");
     cats_list.set_selection_mode(gtk4::SelectionMode::None);
     cats_group.add(&cats_list);
-    page.add(&cats_group);
+    page.append(&cats_group);
 
+    let updating_default_combo = Rc::new(Cell::new(false));
+    let skip_combo_rebuild = Rc::new(Cell::new(false));
     let render_ref: RefreshSlot = Rc::new(RefCell::new(None));
+    {
+        let ctx_c = ctx.clone();
+        let guard = Rc::clone(&updating_default_combo);
+        let skip = Rc::clone(&skip_combo_rebuild);
+        let self_ref = Rc::clone(&render_ref);
+        default_cat_row.connect_selected_notify(move |r| {
+            if guard.get() {
+                return;
+            }
+            let selected = r.selected() as usize;
+            {
+                let mut data = ctx_c.data.borrow_mut();
+                data.prefs.default_category_id = if selected == 0 {
+                    None
+                } else {
+                    data.categories.get(selected - 1).map(|c| c.id)
+                };
+            }
+            ctx_c.persist();
+            skip.set(true);
+            if let Some(f) = self_ref.borrow().as_ref() {
+                f();
+            }
+        });
+    }
+
     let render_cats: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
         let cats_list = cats_list.clone();
+        let default_cat_row = default_cat_row.clone();
+        let guard = Rc::clone(&updating_default_combo);
+        let skip = Rc::clone(&skip_combo_rebuild);
         let self_ref = Rc::clone(&render_ref);
         Rc::new(move || {
             while let Some(c) = cats_list.first_child() {
@@ -203,6 +390,19 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
             let default_id = data.prefs.default_category_id;
             let cats = data.categories.clone();
             drop(data);
+
+            if !skip.replace(false) {
+                guard.set(true);
+                let mut combo_labels: Vec<&str> = Vec::with_capacity(cats.len() + 1);
+                combo_labels.push("Default (None)");
+                combo_labels.extend(cats.iter().map(|c| c.name.as_str()));
+                default_cat_row.set_model(Some(&gtk4::StringList::new(&combo_labels)));
+                let sel_idx = default_id
+                    .and_then(|id| cats.iter().position(|c| c.id == id))
+                    .map_or(0, |i| (i + 1) as u32);
+                default_cat_row.set_selected(sel_idx);
+                guard.set(false);
+            }
 
             if cats.is_empty() {
                 cats_list.append(
@@ -426,9 +626,9 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     }
     cache_row.add_suffix(&clear_btn);
     sys_group.add(&cache_row);
-    page.add(&sys_group);
+    page.append(&sys_group);
 
-    page.add(&crate::ui::app_updates::build_updates_group(ctx));
+    page.append(&crate::ui::app_updates::build_updates_group(ctx));
 
     let logs_group = adw::PreferencesGroup::builder()
         .title("Troubleshooting")
@@ -448,7 +648,7 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     }
     logs_row.add_suffix(&logs_btn);
     logs_group.add(&logs_row);
-    page.add(&logs_group);
+    page.append(&logs_group);
 
     // Backup & Restore group
     let backup_group = adw::PreferencesGroup::builder()
@@ -527,9 +727,9 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
     backup_btns.append(&import_btn);
     backup_row.add_suffix(&backup_btns);
     backup_group.add(&backup_row);
-    page.add(&backup_group);
+    page.append(&backup_group);
 
-    page
+    scroller
 }
 
 /// The folder the built-in local source reads, and what to put in it.
@@ -760,7 +960,7 @@ fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
             .copied()
             .map(|action| {
                 let btn = gtk4::Button::builder()
-                    .css_classes(["flat", "monospace"])
+                    .css_classes(["flat", "monospace", "kk-raised", "kk-tag", "kk-tnum"])
                     .valign(gtk4::Align::Center)
                     .build();
                 (action, btn)
@@ -860,7 +1060,7 @@ fn open_shortcut_dialog(ctx: &AppCtx, action: ShortcutAction, refresh: Rc<dyn Fn
     };
     let current_lbl = gtk4::Label::builder()
         .label(format!("Current: {current_text}"))
-        .css_classes(["dim-label", "monospace"])
+        .css_classes(["dim-label", "monospace", "kk-tnum"])
         .justify(gtk4::Justification::Center)
         .build();
     body.append(&current_lbl);
