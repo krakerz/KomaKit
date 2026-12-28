@@ -195,8 +195,8 @@ jobs:
           {
             echo ""
             echo "### Downloads"
-            echo "- Linux x86_64: \`komakit-desktop-linux-x86_64.tar.gz\`"
-            echo "- Windows x86_64: \`komakit-desktop-windows-x86_64.zip\`"
+            echo "- Linux x86_64: \`komakit-desktop-linux-x86_64.tar.gz\` (unpack and run \`./install.sh\`)"
+            echo "- Windows x86_64: \`komakit-desktop-windows-x86_64.zip\` (extract and run \`komakit-gtk.exe\`)"
             echo ""
             echo "Both bundles include a minimal Java 25 runtime (no separate Java install needed)."
             echo ""
@@ -209,7 +209,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: true
-          prerelease: true
+          prerelease: false
           tag_name: ${{ steps.version.outputs.tag }}
           name: KomaKit Desktop ${{ steps.version.outputs.tag }}
           body_path: release-notes.md

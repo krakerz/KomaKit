@@ -1,0 +1,27 @@
+KomaKit Desktop - Windows
+=========================
+
+1. Extract komakit-desktop-windows-x86_64.zip anywhere
+   (right-click -> Extract All).
+
+2. Run komakit-gtk.exe by double-clicking it inside the extracted folder.
+   Keep all bundled .dll files, lib/, share/, and desktop-core-sidecar\
+   together in the same folder as komakit-gtk.exe.
+
+What is included
+----------------
+- GTK 4 and Libadwaita runtime libraries (no separate GTK install needed).
+- A minimal Java 25 runtime inside desktop-core-sidecar\jre
+  (no separate Java install needed).
+
+Data and logs
+-------------
+Library, history, downloads, extensions, plugins, and logs are stored in:
+  %APPDATA%\KomaKit
+
+Updates
+-------
+Open Settings -> App Updates inside the app to check for and install updates
+in place, or extract a newer release zip.
+
+Project page: https://github.com/krakerz/KomaKit

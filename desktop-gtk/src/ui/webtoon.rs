@@ -33,6 +33,8 @@ pub(super) struct Opening {
     pub(super) scale: ReaderScale,
     /// Page width and, for fit-height, page height.
     pub(super) target: (i32, i32),
+    /// Zoom multiplier (used for `Original` scaling, where `target` is ignored).
+    pub(super) zoom: f64,
     pub(super) page: usize,
 }
 
@@ -42,10 +44,20 @@ pub(super) fn display_size(
     target: (i32, i32),
     source: (u32, u32),
 ) -> (i32, i32) {
+    display_size_zoom(scale, target, source, 1.0)
+}
+
+/// Like [`display_size`], but applies `zoom` in `ReaderScale::Original` mode.
+pub(super) fn display_size_zoom(
+    scale: ReaderScale,
+    target: (i32, i32),
+    source: (u32, u32),
+    zoom: f64,
+) -> (i32, i32) {
     let (w, h) = (f64::from(source.0.max(1)), f64::from(source.1.max(1)));
     let scaled = |v: f64| (v.round() as i32).max(1);
     match scale {
-        ReaderScale::Original => (scaled(w), scaled(h)),
+        ReaderScale::Original => (scaled(w * zoom), scaled(h * zoom)),
         ReaderScale::FitHeight => (scaled(f64::from(target.1) * w / h), target.1),
         ReaderScale::FitWidth | ReaderScale::FitPage => {
             (target.0, scaled(f64::from(target.0) * h / w))
@@ -139,13 +151,24 @@ fn needs_sharper(scale: ReaderScale, old: (i32, i32), new: (i32, i32)) -> bool {
     }
 }
 
-/// The page to show at the top after moving `delta` pages from scroll position `value`.
-fn step_target(tops: &[f64], value: f64, delta: isize) -> usize {
-    // Half a pixel so that a position resting exactly on a page top counts as that page.
+/// The page to show at the top after moving `delta` pages from scroll position `value`,
+/// or `None` when already at the start or end of the chapter.
+fn step_target(tops: &[f64], value: f64, view: f64, delta: isize) -> Option<usize> {
     let pages = tops.len().saturating_sub(1);
-    page_at(tops, value + 0.5)
-        .saturating_add_signed(delta)
-        .min(pages.saturating_sub(1))
+    if pages == 0 || delta == 0 {
+        return None;
+    }
+    let total = tops.last().copied().unwrap_or(0.0);
+    if delta > 0 && view > 0.0 && value + view >= total - 1.0 {
+        return None;
+    }
+    // Half a pixel so that a position resting exactly on a page top counts as that page.
+    let next = page_at(tops, value + 0.5) as isize + delta;
+    if next < 0 || next >= pages as isize {
+        None
+    } else {
+        Some(next as usize)
+    }
 }
 
 /// What a resize does with the offset into the page at the top of the viewport.
@@ -182,6 +205,7 @@ pub(super) struct Strip {
     plugins: Rc<ReaderPluginCoordinator>,
     scale: ReaderScale,
     target: Cell<(i32, i32)>,
+    zoom: Cell<f64>,
     slots: RefCell<Vec<Slot>>,
     /// Page held at the top of the viewport until the reader scrolls.
     pin: Cell<Option<usize>>,
@@ -215,6 +239,7 @@ impl Strip {
         let Opening {
             scale,
             target,
+            zoom,
             page: start,
         } = opening;
         let estimate = estimated_size(scale, target, DEFAULT_ASPECT);
@@ -266,6 +291,7 @@ impl Strip {
             plugins,
             scale,
             target: Cell::new(target),
+            zoom: Cell::new(zoom),
             slots: RefCell::new(slots),
             pin: Cell::new(Some(start.min(last))),
             held: Cell::new(false),
@@ -300,10 +326,12 @@ impl Strip {
         strip
     }
 
-    /// Re-fits the pages to `target`, keeping the reading position.
-    pub(super) fn set_target(self: &Rc<Self>, target: (i32, i32)) {
+    /// Re-fits the pages to `target` and `zoom`, keeping the reading position.
+    pub(super) fn set_target(self: &Rc<Self>, target: (i32, i32), zoom: f64) {
         let old = self.target.replace(target);
-        if old == target {
+        let old_zoom = self.zoom.replace(zoom);
+        let zoom_changed = (old_zoom - zoom).abs() >= 0.001;
+        if old == target && !zoom_changed {
             return;
         }
         if self.placed.get() && self.pin.get().is_none() {
@@ -329,19 +357,32 @@ impl Strip {
     }
 
     /// Scrolls to the top of the page `delta` pages away.
-    pub(super) fn step(self: &Rc<Self>, delta: isize) {
+    /// Returns `false` when already at the chapter boundary in the step direction.
+    pub(super) fn step(self: &Rc<Self>, delta: isize) -> bool {
+        if delta == 0 {
+            return true;
+        }
         let tops = self.tops();
         let adj = self.scroll.vadjustment();
         if !self.placed.get() {
             let pages = tops.len().saturating_sub(1);
-            let page = self.pin.get().unwrap_or(0).saturating_add_signed(delta);
-            self.pin.set(Some(page.min(pages.saturating_sub(1))));
-            return;
+            if pages == 0 {
+                return false;
+            }
+            let next = self.pin.get().unwrap_or(0) as isize + delta;
+            if next < 0 || next >= pages as isize {
+                return false;
+            }
+            self.pin.set(Some(next as usize));
+            return true;
         }
-        let page = step_target(&tops, adj.value(), delta);
+        let Some(page) = step_target(&tops, adj.value(), adj.page_size(), delta) else {
+            return false;
+        };
         self.pin.set(None);
         adj.set_value(tops.get(page).copied().unwrap_or(0.0));
         self.schedule();
+        true
     }
 
     /// Returns the local image path recorded for `index`, if decoded.
@@ -586,11 +627,12 @@ impl Strip {
             sum / f64::from(count)
         };
         let target = self.target.get();
+        let zoom = self.zoom.get();
         let estimate = estimated_size(self.scale, target, aspect);
         for slot in self.slots.borrow_mut().iter_mut() {
-            let size = slot
-                .source_size
-                .map_or(estimate, |source| display_size(self.scale, target, source));
+            let size = slot.source_size.map_or(estimate, |source| {
+                display_size_zoom(self.scale, target, source, zoom)
+            });
             if size != slot.size {
                 slot.size = size;
                 slot.frame.set_size_request(size.0, size.1);
@@ -651,7 +693,7 @@ mod tests {
         assert_eq!(pages_within(&tops, 0.0, 700.0, LOAD_MARGIN), 0..0);
         assert_eq!(current_page(&tops, 0.0, 700.0), 0);
         assert_eq!(anchored_value(&tops, anchor(&tops, 0.0)), 0.0);
-        assert_eq!(step_target(&tops, 0.0, 1), 0);
+        assert_eq!(step_target(&tops, 0.0, 700.0, 1), None);
     }
 
     #[test]
@@ -659,8 +701,8 @@ mod tests {
         let tops = even(1);
         assert_eq!(pages_within(&tops, 0.0, 700.0, LOAD_MARGIN), 0..1);
         assert_eq!(current_page(&tops, 0.0, 700.0), 0);
-        assert_eq!(step_target(&tops, 0.0, 1), 0);
-        assert_eq!(step_target(&tops, 0.0, -1), 0);
+        assert_eq!(step_target(&tops, 0.0, 700.0, 1), None);
+        assert_eq!(step_target(&tops, 0.0, 700.0, -1), None);
     }
 
     #[test]
@@ -676,9 +718,10 @@ mod tests {
         assert_eq!(current_page(&tops, 0.0, 500.0), 0);
         assert_eq!(current_page(&tops, 9500.0, 500.0), 9);
         assert_eq!(current_page(&tops, 1900.0, 600.0), 2);
-        assert_eq!(step_target(&tops, 9000.0, 1), 9);
-        assert_eq!(step_target(&tops, 3000.0, -1), 2);
-        assert_eq!(step_target(&tops, 3400.0, 1), 4);
+        assert_eq!(step_target(&tops, 0.0, 500.0, -1), None);
+        assert_eq!(step_target(&tops, 9000.0, 500.0, 1), None);
+        assert_eq!(step_target(&tops, 3000.0, 500.0, -1), Some(2));
+        assert_eq!(step_target(&tops, 3400.0, 500.0, 1), Some(4));
     }
 
     #[test]
@@ -686,6 +729,8 @@ mod tests {
         let tops = tops_of([1000, 1000, 100]);
         assert_eq!(current_page(&tops, 1400.0, 700.0), 2);
         assert_eq!(current_page(&tops, 1300.0, 700.0), 1);
+        assert_eq!(step_target(&tops, 1400.0, 700.0, 1), None);
+        assert_eq!(step_target(&tops, 1300.0, 700.0, 1), Some(2));
     }
 
     #[test]
@@ -772,6 +817,14 @@ mod tests {
         assert_eq!(
             display_size(ReaderScale::Original, target, source),
             (800, 3000)
+        );
+        assert_eq!(
+            display_size_zoom(ReaderScale::Original, target, source, 1.5),
+            (1200, 4500)
+        );
+        assert_eq!(
+            display_size_zoom(ReaderScale::Original, target, source, 0.5),
+            (400, 1500)
         );
         assert_eq!(
             estimated_size(ReaderScale::Original, target, DEFAULT_ASPECT),

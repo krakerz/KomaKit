@@ -583,6 +583,23 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
             r.ctx.data.borrow_mut().prefs.reader_mode = m;
             r.ctx.persist();
             r.render();
+            if m == ReaderMode::Auto && !r.pages.borrow().is_empty() {
+                let source = r.page_source();
+                let pages = r.pages.borrow().clone();
+                let token = r.chapter_token.borrow().clone();
+                let weak_det = weak.clone();
+                spawn_bg(
+                    move || detect_reading_mode(&source, &pages, &token),
+                    move |detected| {
+                        with(&weak_det, |r| {
+                            if r.mode.get() == ReaderMode::Auto && r.detected.get() != detected {
+                                r.detected.set(detected);
+                                r.render();
+                            }
+                        });
+                    },
+                );
+            }
         });
     });
     let weak = Rc::downgrade(&reader);
@@ -637,7 +654,8 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
             r.ctx.persist();
             if let Some(strip) = r.strip.borrow().clone() {
                 let pane = r.pane_size().unwrap_or(FALLBACK_PANE);
-                strip.set_target(scale_target(webtoon_target(pane, pct), r.zoom.get()));
+                let z = r.zoom.get();
+                strip.set_target(scale_target(webtoon_target(pane, pct), z), z);
             }
         });
     });
@@ -1075,9 +1093,25 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         });
     });
     let weak = Rc::downgrade(&reader);
-    prev_ch_btn.connect_clicked(move |_| with(&weak, |r| r.older_chapter()));
+    prev_ch_btn.connect_clicked(move |_| {
+        with(&weak, |r| {
+            if r.right_to_left() {
+                r.newer_chapter();
+            } else {
+                r.older_chapter();
+            }
+        });
+    });
     let weak = Rc::downgrade(&reader);
-    next_ch_btn.connect_clicked(move |_| with(&weak, |r| r.newer_chapter()));
+    next_ch_btn.connect_clicked(move |_| {
+        with(&weak, |r| {
+            if r.right_to_left() {
+                r.older_chapter();
+            } else {
+                r.newer_chapter();
+            }
+        });
+    });
 
     let weak = Rc::downgrade(&reader);
     let on_key = Rc::new(move |key: gdk::Key, state: gdk::ModifierType| {
@@ -1362,6 +1396,7 @@ impl Reader {
             self.prev_pg_btn.set_label("← Prev");
             self.next_pg_btn.set_label("Next →");
         }
+        self.update_chapter_nav_buttons();
     }
 
     fn sync_scrubber(&self, page: usize, total: usize) {
@@ -1378,9 +1413,12 @@ impl Reader {
     fn update_chapter_nav_buttons(&self) {
         let idx = self.ch_idx.get();
         let len = self.chapters.borrow().len();
-        // Chapters are newest-first: Prev Ch = older (idx + 1), Next Ch = newer (idx - 1).
-        self.prev_ch_btn.set_sensitive(idx + 1 < len);
-        self.next_ch_btn.set_sensitive(idx > 0);
+        let ((left_label, left_sens), (right_label, right_sens)) =
+            chapter_nav_state(idx, len, self.right_to_left());
+        self.prev_ch_btn.set_label(left_label);
+        self.prev_ch_btn.set_sensitive(left_sens);
+        self.next_ch_btn.set_label(right_label);
+        self.next_ch_btn.set_sensitive(right_sens);
     }
 
     fn current_page_path(&self) -> Option<String> {
@@ -1535,10 +1573,10 @@ impl Reader {
             .set_label(&format!("{}%", (z * 100.0).round() as i32));
         if let Some(strip) = self.strip.borrow().clone() {
             let pane = self.pane_size().unwrap_or(FALLBACK_PANE);
-            strip.set_target(scale_target(
-                webtoon_target(pane, self.side_padding.get()),
+            strip.set_target(
+                scale_target(webtoon_target(pane, self.side_padding.get()), z),
                 z,
-            ));
+            );
         } else {
             self.render();
         }
@@ -1555,10 +1593,11 @@ impl Reader {
         match strip {
             Some(strip) => {
                 self.rendered_for.set(Some(size));
-                strip.set_target(scale_target(
-                    webtoon_target(size, self.side_padding.get()),
-                    self.zoom.get(),
-                ));
+                let z = self.zoom.get();
+                strip.set_target(
+                    scale_target(webtoon_target(size, self.side_padding.get()), z),
+                    z,
+                );
             }
             None if self.scale.get() != ReaderScale::Original => self.render(),
             None => {}
@@ -1615,6 +1654,7 @@ impl Reader {
                             webtoon_target((pane_w, pane_h), self.side_padding.get()),
                             self.zoom.get(),
                         ),
+                        zoom: self.zoom.get(),
                         page: idx,
                     },
                     move |page| with(&weak, |r| r.webtoon_page(page)),
@@ -1813,33 +1853,35 @@ impl Reader {
     fn step_page(self: &Rc<Self>, dir: isize) {
         let strip = self.strip.borrow().clone();
         if let Some(strip) = strip {
-            strip.step(dir);
+            if !strip.step(dir) {
+                if dir > 0 {
+                    self.newer_chapter();
+                } else {
+                    self.older_chapter();
+                }
+            }
             return;
         }
         let len = self.pages.borrow().len();
         if len == 0 {
             return;
         }
-        if self.effective_mode() == ReaderMode::DoublePage {
-            match step_spread_page(self.cur_page.get(), len, self.spread_offset.get(), dir) {
-                Some(next) => {
-                    let prev = self.cur_page.replace(next);
-                    if prev != next {
-                        self.plugins.on_page_changed(next, len);
-                    }
-                    self.render();
+        let next = if self.effective_mode() == ReaderMode::DoublePage {
+            step_spread_page(self.cur_page.get(), len, self.spread_offset.get(), dir)
+        } else {
+            step_single_page(self.cur_page.get(), len, dir)
+        };
+        match next {
+            Some(next) => {
+                let prev = self.cur_page.replace(next);
+                if prev != next {
+                    self.plugins.on_page_changed(next, len);
                 }
-                None if dir > 0 => self.newer_chapter(),
-                None => self.older_chapter(),
+                self.render();
             }
-            return;
+            None if dir > 0 => self.newer_chapter(),
+            None => self.older_chapter(),
         }
-        let next = (self.cur_page.get() as isize + dir).clamp(0, (len - 1) as isize) as usize;
-        let prev = self.cur_page.replace(next);
-        if prev != next {
-            self.plugins.on_page_changed(next, len);
-        }
-        self.render();
     }
 
     /// Space and the page keys: scroll in webtoon mode, turn the page otherwise.
@@ -2181,6 +2223,36 @@ fn resolve_current_page_path(
     );
 }
 
+/// Computes the next page index when stepping a single-page view by `delta` (`> 0` forward,
+/// `< 0` backward). Returns `None` when already at the start or end of the chapter.
+pub(crate) fn step_single_page(cur_page: usize, total: usize, delta: isize) -> Option<usize> {
+    if total == 0 || delta == 0 {
+        return None;
+    }
+    let next = cur_page as isize + delta;
+    if next < 0 || next >= total as isize {
+        None
+    } else {
+        Some(next as usize)
+    }
+}
+
+/// Returns `(left_button, right_button)` as `(label, sensitive)` for the bottom chapter buttons.
+/// Chapters are ordered newest-first: older is `ch_idx + 1`, newer is `ch_idx - 1`.
+pub(crate) fn chapter_nav_state(
+    ch_idx: usize,
+    ch_len: usize,
+    rtl: bool,
+) -> ((&'static str, bool), (&'static str, bool)) {
+    let has_older = ch_idx + 1 < ch_len;
+    let has_newer = ch_idx > 0;
+    if rtl {
+        (("Next Ch", has_newer), ("Prev Ch", has_older))
+    } else {
+        (("Prev Ch", has_older), ("Next Ch", has_newer))
+    }
+}
+
 /// Returns the page index pair `(first, second)` for a double-page spread.
 /// When `offset` is `false`, pages pair as `(0, 1)`, `(2, 3)`, `(4, 5)`…
 /// When `offset` is `true`, page `0` stands alone as `(0, None)` and subsequent pages pair
@@ -2343,5 +2415,49 @@ mod tests {
         assert_eq!(fit_page_size((1720, 1300), (1000, 1400)), (929, 1300));
         // Landscape page fits by width.
         assert_eq!(fit_page_size((800, 1200), (1600, 800)), (800, 400));
+    }
+
+    #[test]
+    fn step_single_page_transitions_at_chapter_bounds() {
+        assert_eq!(step_single_page(0, 0, 1), None);
+        assert_eq!(step_single_page(0, 0, -1), None);
+        assert_eq!(step_single_page(0, 1, 1), None);
+        assert_eq!(step_single_page(0, 1, -1), None);
+        assert_eq!(step_single_page(0, 3, 0), None);
+        assert_eq!(step_single_page(0, 3, -1), None);
+        assert_eq!(step_single_page(0, 3, 1), Some(1));
+        assert_eq!(step_single_page(1, 3, -1), Some(0));
+        assert_eq!(step_single_page(1, 3, 1), Some(2));
+        assert_eq!(step_single_page(2, 3, 1), None);
+        assert_eq!(step_single_page(2, 3, -1), Some(1));
+    }
+
+    #[test]
+    fn chapter_nav_state_respects_reading_direction() {
+        // Chapters are newest-first: idx 0 = newest (no newer), idx 2 = oldest (no older).
+        assert_eq!(
+            chapter_nav_state(1, 3, false),
+            (("Prev Ch", true), ("Next Ch", true))
+        );
+        assert_eq!(
+            chapter_nav_state(1, 3, true),
+            (("Next Ch", true), ("Prev Ch", true))
+        );
+        assert_eq!(
+            chapter_nav_state(0, 3, false),
+            (("Prev Ch", true), ("Next Ch", false))
+        );
+        assert_eq!(
+            chapter_nav_state(0, 3, true),
+            (("Next Ch", false), ("Prev Ch", true))
+        );
+        assert_eq!(
+            chapter_nav_state(2, 3, false),
+            (("Prev Ch", false), ("Next Ch", true))
+        );
+        assert_eq!(
+            chapter_nav_state(2, 3, true),
+            (("Next Ch", true), ("Prev Ch", false))
+        );
     }
 }

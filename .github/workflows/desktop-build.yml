@@ -127,7 +127,38 @@ jobs:
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
             --add-modules java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs \
             --output dist/komakit-desktop/desktop-core-sidecar/jre
+          cp desktop-gtk/packaging/install.sh dist/komakit-desktop/
+          cp desktop-gtk/packaging/uninstall.sh dist/komakit-desktop/
+          cp desktop-gtk/packaging/rie_zel.komakit.desktop.desktop dist/komakit-desktop/
+          cp desktop-gtk/packaging/rie_zel.komakit.desktop.svg dist/komakit-desktop/
+          cp desktop-gtk/packaging/INSTALL-linux.txt dist/komakit-desktop/INSTALL.txt
+          [ -f LICENSE ] && cp LICENSE dist/komakit-desktop/ || true
+          chmod 755 dist/komakit-desktop/install.sh dist/komakit-desktop/uninstall.sh
           du -sh dist/komakit-desktop/desktop-core-sidecar/jre
+
+      - name: Smoke-test install.sh and uninstall.sh
+        run: |
+          set -euo pipefail
+          tmp_home="$(mktemp -d)"
+          trap 'rm -rf "$tmp_home"' EXIT
+          mkdir -p "$tmp_home/.komakit-desktop"
+          HOME="$tmp_home" XDG_DATA_HOME="$tmp_home/.local/share" dist/komakit-desktop/install.sh
+          test -x "$tmp_home/.local/share/komakit-desktop/komakit-gtk"
+          test -d "$tmp_home/.local/share/komakit-desktop/desktop-core-sidecar"
+          test -x "$tmp_home/.local/share/komakit-desktop/uninstall.sh"
+          test -L "$tmp_home/.local/bin/komakit-desktop"
+          test -L "$tmp_home/.local/bin/komakit-gtk"
+          test -f "$tmp_home/.local/share/applications/rie_zel.komakit.desktop.desktop"
+          test -f "$tmp_home/.local/share/icons/hicolor/scalable/apps/rie_zel.komakit.desktop.svg"
+          grep -qx "Exec=$tmp_home/.local/share/komakit-desktop/komakit-gtk" "$tmp_home/.local/share/applications/rie_zel.komakit.desktop.desktop"
+          grep -qx "Icon=$tmp_home/.local/share/icons/hicolor/scalable/apps/rie_zel.komakit.desktop.svg" "$tmp_home/.local/share/applications/rie_zel.komakit.desktop.desktop"
+          HOME="$tmp_home" XDG_DATA_HOME="$tmp_home/.local/share" "$tmp_home/.local/share/komakit-desktop/uninstall.sh"
+          test ! -e "$tmp_home/.local/share/komakit-desktop"
+          test ! -e "$tmp_home/.local/bin/komakit-desktop"
+          test ! -e "$tmp_home/.local/bin/komakit-gtk"
+          test ! -e "$tmp_home/.local/share/applications/rie_zel.komakit.desktop.desktop"
+          test ! -e "$tmp_home/.local/share/icons/hicolor/scalable/apps/rie_zel.komakit.desktop.svg"
+          test -d "$tmp_home/.komakit-desktop"
 
       - name: Smoke-test bundled sidecar (ping)
         run: |
@@ -143,7 +174,7 @@ jobs:
           printf '%s\n' "$out" | grep -q '"ok":true'
           printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
 
-      - name: Package early preview tarball
+      - name: Package Linux release tarball
         if: inputs.upload
         run: |
           tar -C dist -czf komakit-desktop-linux-x86_64.tar.gz komakit-desktop
@@ -350,6 +381,8 @@ jobs:
           cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
           mkdir -p "$out/share/icons/hicolor"
           cp /ucrt64/share/icons/hicolor/index.theme "$out/share/icons/hicolor/"
+          cp desktop-gtk/packaging/INSTALL-windows.txt "$out/INSTALL.txt"
+          [ -f LICENSE ] && cp LICENSE "$out/" || true
 
       # Without its DLLs the exe can't start on a PC without MSYS2 (desktop 0.1.0).
       - name: Check that no runtime DLL is missing
@@ -397,7 +430,7 @@ jobs:
           if (-not ($out -match '"ok"\s*:\s*true')) { throw "Sidecar ping missing ok:true: $out" }
           if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Sidecar ping missing javaVersion 25.x: $out" }
 
-      - name: Archive Windows preview zip
+      - name: Archive Windows release zip
         if: inputs.upload
         shell: pwsh
         run: |
