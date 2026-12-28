@@ -15,7 +15,7 @@ use std::time::Duration;
 /// Checks for updates silently on startup when running from an installed bundle.
 pub fn check_on_startup(ctx: &AppCtx) {
     let kind = update::install_kind();
-    if !matches!(kind, InstallKind::Bundle(_)) {
+    if !kind.is_installed() {
         return;
     }
     if !ctx.data.borrow().prefs.check_updates_on_start {
@@ -221,7 +221,7 @@ pub fn build_updates_group(ctx: &AppCtx) -> adw::PreferencesGroup {
         .title("App Updates")
         .build();
     let kind = update::install_kind();
-    let is_bundle = matches!(kind, InstallKind::Bundle(_));
+    let is_bundle = kind.is_installed();
     let can_check = is_bundle || update::has_url_override();
 
     let subtitle = if is_bundle {

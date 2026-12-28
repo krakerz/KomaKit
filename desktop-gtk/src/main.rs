@@ -219,6 +219,8 @@ fn build_ui(app: &adw::Application) {
         sync_layout_cb: Rc::new(RefCell::new(None)),
         set_extensions_badge_cb: Rc::new(RefCell::new(None)),
         set_plugins_badge_cb: Rc::new(RefCell::new(None)),
+        refresh_shortcuts_cb: Rc::new(RefCell::new(None)),
+        has_overlay_plugin: Rc::new(Cell::new(false)),
         reader_title: Rc::new(RefCell::new(None)),
         active_download: Rc::new(RefCell::new(None)),
         pending_global_query: Rc::new(RefCell::new(None)),
@@ -757,26 +759,39 @@ fn start_update_badge_checks(ctx: &AppCtx) {
 
         ctx_wait.recompute_extension_update_count();
 
-        if ctx_wait.data.borrow().prefs.auto_check_plugin_updates {
-            let sc = ctx_wait.sidecar_client();
-            let ctx_p = ctx_wait.clone();
-            spawn_bg(
-                move || match sc.plugin_list() {
-                    Ok(plugins) => plugins
-                        .into_iter()
-                        .filter(|p| p.updatable)
-                        .filter(|p| {
-                            sc.plugin_check_update(&p.package_name)
-                                .is_ok_and(|check| check.has_update)
-                        })
-                        .count(),
-                    Err(_) => 0,
-                },
-                move |count| {
-                    ctx_p.set_plugins_update_count(count);
-                },
-            );
-        }
+        let auto_check_plugins = ctx_wait.data.borrow().prefs.auto_check_plugin_updates;
+        let sc = ctx_wait.sidecar_client();
+        let ctx_p = ctx_wait.clone();
+        spawn_bg(
+            move || match sc.plugin_list() {
+                Ok(plugins) => {
+                    let count = if auto_check_plugins {
+                        Some(
+                            plugins
+                                .iter()
+                                .filter(|p| p.updatable)
+                                .filter(|p| {
+                                    sc.plugin_check_update(&p.package_name)
+                                        .is_ok_and(|check| check.has_update)
+                                })
+                                .count(),
+                        )
+                    } else {
+                        None
+                    };
+                    Some((plugins, count))
+                }
+                Err(_) => None,
+            },
+            move |res| {
+                if let Some((plugins, count)) = res {
+                    ctx_p.sync_overlay_plugin_state(&plugins);
+                    if let Some(count) = count {
+                        ctx_p.set_plugins_update_count(count);
+                    }
+                }
+            },
+        );
 
         gtk4::glib::ControlFlow::Break
     });

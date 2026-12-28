@@ -723,6 +723,10 @@ impl SidecarClient {
         self.call("ext.uninstall", json!({ "packageName": package_name }))
     }
 
+    pub fn unload_extension_pkg(&self, package_name: &str) -> Result<Value> {
+        self.call("ext.unload", json!({ "packageName": package_name }))
+    }
+
     pub fn load_extension_pkg(&self, package_name: &str) -> Result<ExtensionInfo> {
         let info = self.call("ext.load", json!({ "packageName": package_name }))?;
         self.blocked().remove(package_name);

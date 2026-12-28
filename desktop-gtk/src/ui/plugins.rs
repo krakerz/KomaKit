@@ -94,6 +94,9 @@ pub fn build_plugins_view(ctx: &AppCtx) -> gtk4::Box {
             }
 
             let plugins = plugins_state.borrow().clone();
+            if loaded_once.get() {
+                ctx_c.sync_overlay_plugin_state(&plugins);
+            }
             if plugins.is_empty() {
                 if loading.get() && !loaded_once.get() {
                     list.append(&adw::ActionRow::builder().title("Loading plugins…").build());

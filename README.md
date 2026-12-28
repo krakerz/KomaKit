@@ -60,6 +60,7 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 - **Android:** Android 8.0 (API 26) or newer
 - **Desktop (Linux):** GTK **4.14+** and Libadwaita **1.5+** (Java 25 runtime is bundled)
 - **Desktop (Windows):** Self-contained zip (GTK 4, Libadwaita, and Java 25 runtime are bundled)
+- **Desktop (macOS Apple Silicon):** Self-contained `.app` bundle (GTK 4, Libadwaita, `gdk-pixbuf`, and Java 25 runtime are bundled)
 
 ### Build
 - **Android:** JDK **21–25** (JDK 25 recommended), Android SDK with platform **37.2** (`compileSdk`), and the NDK version listed in `gradle/mihon.versions.toml`
@@ -70,7 +71,7 @@ Most manga readers either hard-wire extra features (live translation, custom ove
 | Download | Latest version | Notes |
 |---|---|---|
 | **KomaKit for Android** | [![Android](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=v*&label=Android)](https://github.com/krakerz/KomaKit/releases?q=tag%3Av0&expanded=true) | The main app |
-| **KomaKit Desktop** | [![Desktop](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=desktop-v*&label=Desktop)](https://github.com/krakerz/KomaKit/releases?q=tag%3Adesktop-v0&expanded=true) | Linux and Windows (x86_64), Java runtime included |
+| **KomaKit Desktop** | [![Desktop](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=desktop-v*&label=Desktop)](https://github.com/krakerz/KomaKit/releases?q=tag%3Adesktop-v0&expanded=true) | Linux, Windows (x86_64), and macOS (Apple Silicon), Java runtime included |
 | **MyAnimeList plugin** | [![MyAnimeList](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=plugin-mal-v*&label=MyAnimeList)](https://github.com/krakerz/KomaKit/releases?q=tag%3Aplugin-mal-v0&expanded=true) | Built into the Android app; the APK is only for updates |
 | **AniList plugin** | [![AniList](https://img.shields.io/github/v/release/krakerz/KomaKit?filter=plugin-anilist-v*&label=AniList)](https://github.com/krakerz/KomaKit/releases?q=tag%3Aplugin-anilist-v0&expanded=true) | Built into the Android app; the APK is only for updates |
 | **Fukidashi plugin** | [![Fukidashi](https://img.shields.io/github/v/release/krakerz/Fukidashi-Server?label=Fukidashi)](https://github.com/krakerz/Fukidashi-Server/releases/latest) | Optional live translation, from its own repository |
@@ -96,10 +97,11 @@ Download the archive for your system from the [latest desktop release](https://g
 
 | File | How to install / start |
 |---|---|
-| `komakit-desktop-linux-x86_64.tar.gz` | Run `./install.sh` inside the extracted folder (installs to `~/.local/share/komakit-desktop`, adds `~/.local/bin/komakit-desktop` and an application menu entry; uninstall with `~/.local/share/komakit-desktop/uninstall.sh`), or run `./komakit-gtk` directly. Needs GTK 4.14+ and Libadwaita 1.5+. |
-| `komakit-desktop-windows-x86_64.zip` | Extract the zip and run `komakit-gtk.exe` (keep the `.dll` files, `lib/`, `share/`, and `desktop-core-sidecar` in the same folder). |
+| `komakit-desktop-v<version>-linux-x86_64.tar.gz` | Run `./install.sh` inside the extracted folder (installs to `~/.local/share/komakit-desktop`, adds `~/.local/bin/komakit-desktop` and an application menu entry; uninstall with `~/.local/share/komakit-desktop/uninstall.sh`), or run `./komakit-gtk` directly. Needs GTK 4.14+ and Libadwaita 1.5+. |
+| `komakit-desktop-v<version>-windows-x86_64.zip` | Extract the zip and run `komakit-gtk.exe` (keep the `.dll` files, `lib/`, `share/`, and `desktop-core-sidecar` in the same folder). |
+| `komakit-desktop-v<version>-macos-arm64.zip` | Unzip and drag `KomaKit.app` into **Applications**. First launch (ad-hoc signed, not notarized): right-click → **Open**, or run `xattr -cr /Applications/KomaKit.app`. |
 
-If the app closes or misbehaves, attach the newest log file to your report. The folder is `%APPDATA%\KomaKit\logs` on Windows and `~/.komakit-desktop/logs` on Linux.
+If the app closes or misbehaves, attach the newest log file to your report. The folder is `%APPDATA%\KomaKit\logs` on Windows and `~/.komakit-desktop/logs` on Linux and macOS.
 
 ## Building from source
 

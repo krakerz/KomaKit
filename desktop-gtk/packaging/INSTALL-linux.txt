@@ -2,7 +2,7 @@ KomaKit Desktop - Linux
 =======================
 
 1. Unpack the archive:
-     tar xzf komakit-desktop-linux-x86_64.tar.gz
+     tar xzf komakit-desktop-v*-linux-x86_64.tar.gz
      cd komakit-desktop
 
 2. Install (puts the bundle in ~/.local/share/komakit-desktop, creates

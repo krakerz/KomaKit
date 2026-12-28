@@ -1,0 +1,30 @@
+KomaKit Desktop - macOS (Apple Silicon)
+=======================================
+
+1. Unzip komakit-desktop-v*-macos-arm64.zip.
+
+2. Drag KomaKit.app into your Applications folder.
+
+3. First launch: the bundle is ad-hoc signed (not notarized), so Gatekeeper
+   will block double-clicking the first time. Either:
+   - Right-click KomaKit.app in Finder and choose Open, or
+   - Run in Terminal:
+       xattr -cr /Applications/KomaKit.app
+
+What is included
+----------------
+- GTK 4, Libadwaita, and gdk-pixbuf runtime libraries (no Homebrew needed).
+- A minimal Java 25 runtime inside Contents/MacOS/desktop-core-sidecar/jre
+  (no separate Java install needed).
+
+Data and logs
+-------------
+Library, history, downloads, extensions, plugins, and logs are stored in:
+  ~/.komakit-desktop
+
+Updates
+-------
+Open Settings -> App Updates inside the app to check for and install updates
+in place, or replace /Applications/KomaKit.app from a newer release zip.
+
+Project page: https://github.com/krakerz/KomaKit

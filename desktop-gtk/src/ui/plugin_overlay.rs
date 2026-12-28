@@ -1294,6 +1294,7 @@ impl ReaderPluginCoordinator {
                 else {
                     return;
                 };
+                coord.ctx.set_has_overlay_plugin(!overlays.is_empty());
                 let prev_render = coord.render_config.replace(render_cfg.clone());
                 coord.overlay_plugins.replace(overlays);
                 coord
@@ -1663,6 +1664,11 @@ impl ReaderPluginCoordinator {
         } else {
             self.ctx.toast("No active translation plugin");
         }
+    }
+
+    /// Returns `true` when at least one reader overlay plugin is installed and loaded.
+    pub(super) fn has_loaded_overlay_plugins(&self) -> bool {
+        !self.overlay_plugins.borrow().is_empty()
     }
 
     fn has_active_overlay_plugin(&self) -> bool {

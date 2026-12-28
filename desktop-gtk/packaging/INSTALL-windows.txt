@@ -1,7 +1,7 @@
 KomaKit Desktop - Windows
 =========================
 
-1. Extract komakit-desktop-windows-x86_64.zip anywhere
+1. Extract komakit-desktop-v*-windows-x86_64.zip anywhere
    (right-click -> Extract All).
 
 2. Run komakit-gtk.exe by double-clicking it inside the extracted folder.

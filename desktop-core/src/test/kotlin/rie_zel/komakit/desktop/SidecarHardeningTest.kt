@@ -150,6 +150,45 @@ class SidecarHardeningTest {
     }
 
     @Test
+    fun `unload closes the extension class loader`() {
+        val loader = resourceLoader()
+        assertNotNull(loader.findResource(RESOURCE))
+        val meta = ApkMetadata("a.b", "A", "1.4.1", 1L, "abc", listOf("sig"), emptyList(), emptyMap(), emptyList())
+        val loaded = mutableMapOf(
+            "a.b" to LoadedExtension(meta, "A", 1.4, false, emptyList<Source>(), loader, false, 0L),
+        )
+
+        dispatch(loaded, "ext.unload", "packageName" to "a.b")
+
+        assertTrue(loaded.isEmpty())
+        assertNull(loader.findResource(RESOURCE))
+    }
+
+    @Test
+    fun `source calls refuse to lazy-load an unloaded extension`() {
+        val fakeApk = File(tempDir, "untrusted.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val loaded = mutableMapOf<String, LoadedExtension>()
+        val apkByPkg = mutableMapOf("untrusted.ext" to fakeApk)
+        val error = assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                SidecarServer.dispatch(
+                    runtime,
+                    loaded,
+                    apkByPkg,
+                    "ext.chapters",
+                    buildJsonObject {
+                        put("packageName", "untrusted.ext")
+                        put("sourceId", "1")
+                        put("mangaUrl", "/m/1")
+                    },
+                )
+            }
+        }
+        assertTrue(error.message.orEmpty().contains("not loaded"), error.message)
+        assertTrue(loaded.isEmpty())
+    }
+
+    @Test
     fun `failed source instantiation closes the class loader`() {
         val loader = resourceLoader()
         assertThrows(ClassNotFoundException::class.java) {
