@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.4.0] — 2026-12-27
+
+### Added
+- Library filters (`Unread`, `Downloaded`, `Completed`), extended sorting (`Unread count`, `Latest chapter`), unread/downloaded cover badges, and a "No matching titles" reset state
+- Library multi-select mode (`Select` toggle or `Ctrl+Click`) with bulk actions for Categories, Mark Read/Unread, Download Unread, and Remove
+- Chapter filters (`Unread`, `Downloaded`, `Bookmarked`, scanlator), chapter bookmarks, per-chapter "Mark previous as read/unread" and "Delete download", and chapter multi-select bulk actions on Details
+- Per-manga reader overrides (`Reader Settings` for reading mode, direction, and scaling) and custom cover picker with reset
+- Automatic/scheduled background library updates (`Off`, `On startup`, `Every 6/12/24 hours` in Settings → Library Updates) with persisted recent updates in the Updates view
+- Source migration dialog (`Migrate` on Details) to move a library title to another installed source while transferring categories, read progress, bookmarks, reader overrides, and custom cover
+- Reader page scrubber slider in the bottom bar (with RTL support), in-reader `Chapters` jump popover, two-page spread `Offset` toggle, and page actions (`Save current page…` / `Copy current page`)
+- Reader zoom & pan (`−`/`100%`/`+` controls, `Ctrl+Scroll`, double-click zoom toggle, drag-to-pan when zoomed, and `+`/`-`/`0` keys), reader background color (`Dark` / `Black` / `Gray` / `White`), and configurable webtoon side padding (`0%`–`25%`) in both the reader menu and Settings → Reader
+- Extension Info dialog for loaded extensions (matching Android) with per-source/per-language enable/disable toggles, `Enable All` / `Disable All`, quick language filter, and per-source settings (`adw::Dialog` supporting categories, switches/checkboxes, lists, multi-select lists, text entries, clickable action rows, `%s` summary formatting, and `Escape` dismissal); disabled sources are hidden from Browse, Global Search, and Migrate
+- Compact Extension Repos layout: moved repo URL management and configured repository list into a `Repos (N)` dialog so the searchable catalog always keeps full vertical space regardless of how many repos are added
+- "Re-translate all pages in chapter" button in the reader plugin toolbar (prioritizing visible pages first) and click-to-retry on failed translation status dots
+
+### Changed
+- Plugin overlay borders around translated text boxes are now disabled by default (matching the Android app; still toggleable in Settings → Reader)
+- Restyled library cover unread, downloaded, and selection badges as crisp `4px`-corner dark segmented tags with tabular numerals
+
+### Fixed
+- Pressing `Escape` in the translation box dialog now closes it reliably even after clicking "Re-translate"
+- Two-page spread now translates and re-translates both visible pages together (fixing raw extension `page.index` mismatches), renders both pages flush edge-to-edge with no center gap in `Fit page` mode, preserves force-refresh for still-decoding pages, and automatically retries once on transient translation plugin failures
+
 ## [Desktop 0.3.0] — 2026-12-27
 
 ### Added

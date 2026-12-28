@@ -395,29 +395,43 @@ object SidecarServer {
             runCatching { cfg.setupPreferenceScreen(screen) }
             val pref = screen.findPreference(key)
             val editor = sp.edit()
-            when (kind) {
+            val ok = when (kind) {
                 "BOOL" -> {
                     val v = params["value"]?.jsonPrimitive?.booleanOrNull ?: false
-                    pref?.callChangeListener(v)
-                    editor.putBoolean(key, v)
+                    val accepted = pref?.callChangeListener(v) ?: true
+                    if (accepted) {
+                        editor.putBoolean(key, v)
+                        editor.apply()
+                    }
+                    accepted
                 }
                 "STRING" -> {
                     val v = params.optStr("value").orEmpty()
-                    pref?.callChangeListener(v)
-                    editor.putString(key, v)
+                    val accepted = pref?.callChangeListener(v) ?: true
+                    if (accepted) {
+                        editor.putString(key, v)
+                        editor.apply()
+                    }
+                    accepted
                 }
                 "STRING_SET" -> {
                     val v = (params["values"] as? JsonArray)
                         ?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotEmpty) }
                         ?.toSet()
                         ?: emptySet()
-                    pref?.callChangeListener(v)
-                    editor.putStringSet(key, v)
+                    val accepted = pref?.callChangeListener(v) ?: true
+                    if (accepted) {
+                        editor.putStringSet(key, v)
+                        editor.apply()
+                    }
+                    accepted
+                }
+                "CLICK" -> {
+                    pref?.let { it.onPreferenceClickListener?.onPreferenceClick(it) } ?: false
                 }
                 else -> error("Unsupported pref kind: $kind")
             }
-            editor.apply()
-            buildJsonObject { put("saved", true) }
+            buildJsonObject { put("saved", ok) }
         }
 
         "ext.details" -> {
@@ -977,7 +991,7 @@ object SidecarServer {
                         put("key", p.key)
                         put("type", "CATEGORY")
                         put("title", p.title?.toString().orEmpty())
-                        p.summary?.let { put("summary", it.toString()) }
+                        p.summary?.toString()?.takeIf(String::isNotBlank)?.let { put("summary", it) }
                         put("enabled", p.isEnabled)
                     },
                 )
@@ -989,29 +1003,43 @@ object SidecarServer {
         }
     }
 
+    private fun formatSummary(raw: String?, value: String?): String? {
+        if (raw == null) return null
+        return if (raw.contains("%s")) raw.replace("%s", value.orEmpty()) else raw
+    }
+
     private fun serializePreference(p: Preference, sp: android.content.SharedPreferences): JsonObject =
         buildJsonObject {
             put("key", p.key)
             put("title", p.title?.toString().orEmpty())
-            p.summary?.let { put("summary", it.toString()) }
             put("enabled", p.isEnabled)
-            when (p) {
+            val summary: String? = when (p) {
                 is SwitchPreferenceCompat -> {
                     put("type", "SWITCH")
                     val def = p.defaultValue as? Boolean ?: p.isChecked
-                    put("boolValue", sp.getBoolean(p.key, def))
+                    val checked = sp.getBoolean(p.key, def)
+                    put("boolValue", checked)
+                    p.summary?.toString()?.takeIf(String::isNotBlank)
+                        ?: (if (checked) p.summaryOn else p.summaryOff)?.toString()
                 }
                 is CheckBoxPreference -> {
                     put("type", "CHECKBOX")
                     val def = p.defaultValue as? Boolean ?: p.isChecked
-                    put("boolValue", sp.getBoolean(p.key, def))
+                    val checked = sp.getBoolean(p.key, def)
+                    put("boolValue", checked)
+                    p.summary?.toString()?.takeIf(String::isNotBlank)
+                        ?: (if (checked) p.summaryOn else p.summaryOff)?.toString()
                 }
                 is ListPreference -> {
                     put("type", "LIST")
                     val def = p.defaultValue as? String ?: p.value
-                    put("stringValue", sp.getString(p.key, def).orEmpty())
+                    val cur = sp.getString(p.key, def).orEmpty()
+                    put("stringValue", cur)
                     put("entries", buildJsonArray { p.entries?.forEach { add(JsonPrimitive(it.toString())) } })
                     put("entryValues", buildJsonArray { p.entryValues?.forEach { add(JsonPrimitive(it.toString())) } })
+                    val idx = p.entryValues?.indexOfFirst { it.toString() == cur } ?: -1
+                    val label = if (idx >= 0) p.entries?.getOrNull(idx)?.toString() else null
+                    formatSummary(p.summary?.toString(), label ?: cur)
                 }
                 is MultiSelectListPreference -> {
                     put("type", "MULTI_SELECT")
@@ -1020,14 +1048,23 @@ object SidecarServer {
                     put("stringSet", buildJsonArray { cur.forEach { add(JsonPrimitive(it)) } })
                     put("entries", buildJsonArray { p.entries?.forEach { add(JsonPrimitive(it.toString())) } })
                     put("entryValues", buildJsonArray { p.entryValues?.forEach { add(JsonPrimitive(it.toString())) } })
+                    p.summary?.toString()
                 }
                 is EditTextPreference -> {
                     put("type", "EDIT_TEXT")
                     val def = p.defaultValue as? String ?: p.text
-                    put("stringValue", sp.getString(p.key, def).orEmpty())
+                    val cur = sp.getString(p.key, def).orEmpty()
+                    put("stringValue", cur)
+                    p.summary?.toString()?.takeIf(String::isNotBlank)?.let { formatSummary(it, cur) }
+                        ?: p.dialogMessage?.toString()
                 }
-                else -> put("type", "INFO")
+                else -> {
+                    put("type", "INFO")
+                    put("clickable", p.onPreferenceClickListener != null)
+                    p.summary?.toString()
+                }
             }
+            summary?.takeIf(String::isNotBlank)?.let { put("summary", it) }
         }
 
     private fun JsonObject.reqStr(key: String): String =

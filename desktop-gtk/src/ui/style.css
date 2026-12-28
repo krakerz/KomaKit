@@ -21,6 +21,18 @@
     background-color: #111114;
 }
 
+.reader-canvas.reader-bg-black {
+    background-color: #000000;
+}
+
+.reader-canvas.reader-bg-gray {
+    background-color: #2a2a2a;
+}
+
+.reader-canvas.reader-bg-white {
+    background-color: #f5f5f5;
+}
+
 .reader-overlay-bar {
     background-color: alpha(#111114, 0.88);
     border-radius: 10px;
@@ -66,4 +78,72 @@
     color: mix(@warning_color, @window_fg_color, 0.25);
     font-size: 0.82em;
     font-weight: 700;
+}
+
+.cover-badges {
+    border-radius: 4px;
+}
+
+.cover-badge {
+    min-width: 18px;
+    min-height: 18px;
+    padding: 2px 6px;
+    font-size: 0.72em;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+    line-height: 1.2;
+}
+
+.cover-badge-unread {
+    background-color: rgba(17, 18, 21, 0.88);
+    color: #e4e6ea;
+}
+
+.cover-badge-downloaded {
+    background-color: rgba(32, 68, 60, 0.92);
+    color: #d5e8e3;
+}
+
+.cover-select-badge {
+    min-width: 20px;
+    min-height: 20px;
+    border-radius: 4px;
+    border: 1px solid rgba(228, 230, 234, 0.55);
+    background-color: rgba(17, 18, 21, 0.78);
+    color: #e4e6ea;
+    font-size: 0.75em;
+    font-weight: 700;
+}
+
+.cover-select-badge.selected {
+    border-color: @accent_bg_color;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+
+.manga-card-selected {
+    background-color: alpha(@accent_bg_color, 0.16);
+    outline: 2px solid @accent_bg_color;
+    outline-offset: -2px;
+}
+
+.library-bulk-bar {
+    background-color: @headerbar_bg_color;
+    border-top: 1px solid @borders;
+    padding: 8px 16px;
+}
+
+.reader-scrubber {
+    min-height: 24px;
+    padding: 0;
+}
+
+.reader-scrubber trough {
+    min-height: 4px;
+}
+
+.reader-scrubber slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
 }

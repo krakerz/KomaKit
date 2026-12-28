@@ -1,7 +1,11 @@
 //! Settings view with Categories CRUD, Appearance, Reader defaults, and Sidecar controls.
 
 use crate::app::{AppCtx, RefreshSlot, spawn_bg};
-use crate::model::{BrowserStatus, LocalDir, ReaderMode, ReaderScale, ReadingDirection};
+use crate::model::{
+    BrowserStatus, LibraryAutoUpdate, LocalDir, ReaderBackground, ReaderMode, ReaderScale,
+    ReadingDirection, WEBTOON_SIDE_PADDING_OPTIONS, webtoon_side_padding_from_index,
+    webtoon_side_padding_index,
+};
 use crate::shortcuts::{self, KeyCombo, ShortcutAction};
 use crate::store::{add_category, delete_category, move_category, rename_category};
 use crate::ui::{open_folder, wrap_row};
@@ -155,10 +159,88 @@ pub fn build_settings_view(ctx: &AppCtx) -> adw::PreferencesPage {
         });
     }
     reader_group.add(&borders_row);
+
+    let bg_labels: Vec<&str> = ReaderBackground::ALL.iter().map(|bg| bg.label()).collect();
+    let bg_model = gtk4::StringList::new(&bg_labels);
+    let bg_row = adw::ComboRow::builder()
+        .title("Reader background")
+        .model(&bg_model)
+        .selected(ctx.data.borrow().prefs.reader_background.to_index() as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        bg_row.connect_selected_notify(move |r| {
+            let bg = ReaderBackground::from_index(r.selected() as usize);
+            ctx_c.data.borrow_mut().prefs.reader_background = bg;
+            ctx_c.persist();
+        });
+    }
+    reader_group.add(&bg_row);
+
+    let pad_labels: Vec<String> = WEBTOON_SIDE_PADDING_OPTIONS
+        .iter()
+        .map(|pct| format!("{pct}%"))
+        .collect();
+    let pad_label_refs: Vec<&str> = pad_labels.iter().map(String::as_str).collect();
+    let pad_model = gtk4::StringList::new(&pad_label_refs);
+    let pad_row = adw::ComboRow::builder()
+        .title("Webtoon side padding")
+        .model(&pad_model)
+        .selected(webtoon_side_padding_index(ctx.data.borrow().prefs.webtoon_side_padding) as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        pad_row.connect_selected_notify(move |r| {
+            let pct = webtoon_side_padding_from_index(r.selected() as usize);
+            ctx_c.data.borrow_mut().prefs.webtoon_side_padding = pct;
+            ctx_c.persist();
+        });
+    }
+    reader_group.add(&pad_row);
+
     page.add(&reader_group);
     page.add(&shortcuts_group(ctx));
     page.add(&local_source_group(ctx));
     page.add(&browser_group(ctx));
+
+    // Library Updates schedule group
+    let updates_group = adw::PreferencesGroup::builder()
+        .title("Library Updates")
+        .build();
+    let auto_labels: Vec<&str> = LibraryAutoUpdate::ALL.iter().map(|v| v.label()).collect();
+    let auto_model = gtk4::StringList::new(&auto_labels);
+    let auto_row = adw::ComboRow::builder()
+        .title("Automatic library updates")
+        .subtitle("Checks your library for new chapters in the background")
+        .model(&auto_model)
+        .selected(ctx.data.borrow().prefs.library_auto_update.to_index() as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        auto_row.connect_selected_notify(move |r| {
+            let schedule = LibraryAutoUpdate::from_index(r.selected() as usize);
+            ctx_c.data.borrow_mut().prefs.library_auto_update = schedule;
+            ctx_c.persist();
+        });
+    }
+    updates_group.add(&auto_row);
+
+    let last_ms = ctx.data.borrow().prefs.last_library_update_ms;
+    let last_str = if last_ms == 0 {
+        "Never".to_owned()
+    } else {
+        glib::DateTime::from_unix_utc((last_ms / 1000) as i64)
+            .and_then(|dt| dt.to_local())
+            .and_then(|dt| dt.format("%Y-%m-%d %H:%M"))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| "Never".to_owned())
+    };
+    let last_row = adw::ActionRow::builder()
+        .title("Last update check")
+        .subtitle(last_str)
+        .build();
+    updates_group.add(&last_row);
+    page.add(&updates_group);
 
     // Categories management group (matches Android KomaKit categories settings)
     let cats_group = adw::PreferencesGroup::builder()

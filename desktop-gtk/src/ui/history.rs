@@ -88,7 +88,6 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                 .collect();
             let lib_map: std::collections::HashMap<_, _> =
                 data.library.iter().map(|m| (m.key(), m.clone())).collect();
-            let default_mode = data.prefs.reader_mode;
             drop(data);
 
             entries.sort_by_key(|(_, p)| std::cmp::Reverse(p.updated_at_ms));
@@ -176,12 +175,17 @@ pub fn build_history_view(ctx: &AppCtx) -> HistoryView {
                                 scanlator: None,
                                 memo: prog_c.chapter_memo.clone(),
                             };
+                            let mode = crate::store::effective_reader_prefs(
+                                &ctx_r.data.borrow(),
+                                &manga_c.key(),
+                            )
+                            .0;
                             ctx_r.open_reader(ReaderTarget {
                                 manga: manga_c.clone(),
                                 chapters: vec![ch],
                                 chapter_index: 0,
                                 initial_page,
-                                mode: default_mode,
+                                mode,
                             });
                         })
                     };

@@ -9,7 +9,10 @@ use crate::model::{
     PageItem, PageTransformResult, PluginContentType, PluginInfo, PluginPageContext,
     PluginSessionContext, ReaderAction, ReaderActionKind, ReaderRenderConfig, ReadingSessionEvent,
 };
-use crate::sidecar::{CancelToken, PLUGIN_ERR_CANCELLED, PluginRpcError, SidecarClient};
+use crate::sidecar::{
+    CancelToken, PLUGIN_ERR_BAD_ARGS, PLUGIN_ERR_CANCELLED, PLUGIN_ERR_FORBIDDEN,
+    PLUGIN_ERR_NOT_SUPPORTED, PluginRpcError, SidecarClient,
+};
 use crate::store::should_plugin_auto_enable;
 use crate::ui::icons::plugin_action_icon_name;
 use gtk4::cairo;
@@ -433,8 +436,47 @@ struct PageMeta {
     img_h: u32,
     canvas: gtk4::glib::WeakRef<gtk4::DrawingArea>,
     hit_boxes: Vec<HitBox>,
+    failed_dot_center: Option<(f64, f64)>,
     page_count: usize,
     image_url: String,
+}
+
+const FAILED_DOT_HIT_RADIUS: f64 = 14.0;
+const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(800);
+
+fn is_failed_dot_hit(center: Option<(f64, f64)>, x: f64, y: f64) -> bool {
+    center.is_some_and(|(cx, cy)| (x - cx).hypot(y - cy) <= FAILED_DOT_HIT_RADIUS)
+}
+
+fn ordered_retranslate_indices(total: usize, visible: &[usize]) -> Vec<usize> {
+    let mut ordered = Vec::with_capacity(total);
+    let mut seen = HashSet::with_capacity(visible.len());
+    for &idx in visible {
+        if idx < total && seen.insert(idx) {
+            ordered.push(idx);
+        }
+    }
+    for idx in 0..total {
+        if !seen.contains(&idx) {
+            ordered.push(idx);
+        }
+    }
+    ordered
+}
+
+fn should_retry_overlay_error(err: &anyhow::Error) -> bool {
+    if let Some(rpc) = err.downcast_ref::<PluginRpcError>()
+        && matches!(
+            rpc.code,
+            PLUGIN_ERR_NOT_SUPPORTED | PLUGIN_ERR_BAD_ARGS | PLUGIN_ERR_FORBIDDEN
+        )
+    {
+        return false;
+    }
+    let msg = err.to_string();
+    !(msg.contains("Set the Fukidashi Server address")
+        || msg.contains("not trusted")
+        || msg.contains("not enabled"))
 }
 
 struct OverlayJob {
@@ -703,6 +745,7 @@ fn run_overlay_job(job: OverlayJob) {
 
     let args = json!({ "page": job.page_ctx }).to_string();
     let mut attempt = 0usize;
+    let mut transient_retried = false;
     let res = loop {
         let call = job.sidecar.plugin_call_managed(
             &job.package_name,
@@ -727,6 +770,17 @@ fn run_overlay_job(job: OverlayJob) {
                     attempt += 1;
                     std::thread::sleep(wait);
                     continue;
+                }
+                if !is_plugin_cancelled
+                    && !cancelled(&job)
+                    && !transient_retried
+                    && should_retry_overlay_error(&err)
+                {
+                    transient_retried = true;
+                    std::thread::sleep(TRANSIENT_RETRY_DELAY);
+                    if !cancelled(&job) {
+                        continue;
+                    }
                 }
                 break Err(err);
             }
@@ -848,6 +902,10 @@ pub(super) struct ReaderPluginCoordinator {
     lru: Rc<Mutex<OverlayLruCache>>,
     page_states: RefCell<HashMap<LruKey, PageStatus>>,
     page_meta: RefCell<HashMap<usize, PageMeta>>,
+    page_source: RefCell<Option<crate::ui::reader::PageSource>>,
+    pending_force_refresh: RefCell<HashSet<usize>>,
+    retranslate_batch_remaining: RefCell<HashSet<usize>>,
+    retranslate_batch_total: Cell<usize>,
     visible_pages: RefCell<Vec<usize>>,
     last_prefetch_window: RefCell<Vec<usize>>,
     prefetch_progress: Cell<(usize, usize)>,
@@ -889,6 +947,10 @@ impl ReaderPluginCoordinator {
             ))),
             page_states: RefCell::new(HashMap::new()),
             page_meta: RefCell::new(HashMap::new()),
+            page_source: RefCell::new(None),
+            pending_force_refresh: RefCell::new(HashSet::new()),
+            retranslate_batch_remaining: RefCell::new(HashSet::new()),
+            retranslate_batch_total: Cell::new(0),
             visible_pages: RefCell::new(Vec::new()),
             last_prefetch_window: RefCell::new(Vec::new()),
             prefetch_progress: Cell::new((0, 0)),
@@ -928,6 +990,10 @@ impl ReaderPluginCoordinator {
         }
     }
 
+    pub(super) fn set_page_source(&self, source: crate::ui::reader::PageSource) {
+        self.page_source.replace(Some(source));
+    }
+
     pub(super) fn on_chapter_loaded(
         self: &Rc<Self>,
         chapter: &ChapterItem,
@@ -945,6 +1011,9 @@ impl ReaderPluginCoordinator {
         self.current_pages.replace(pages.to_vec());
         self.page_states.borrow_mut().clear();
         self.page_meta.borrow_mut().clear();
+        self.pending_force_refresh.borrow_mut().clear();
+        self.retranslate_batch_remaining.borrow_mut().clear();
+        self.retranslate_batch_total.set(0);
         self.last_prefetch_window.borrow_mut().clear();
         self.prefetch_progress.set((0, 0));
 
@@ -1448,32 +1517,221 @@ impl ReaderPluginCoordinator {
             let refresh_btn = gtk4::Button::builder()
                 .icon_name("kk-sparkles-symbolic")
                 .css_classes(["flat"])
-                .tooltip_text("Re-translate current page")
+                .tooltip_text("Re-translate visible page(s)")
                 .focus_on_click(false)
                 .build();
             let weak = Rc::downgrade(self);
             refresh_btn.connect_clicked(move |_| {
                 if let Some(coord) = weak.upgrade() {
-                    coord.request_visible_pages(true);
+                    coord.retranslate_current_page();
                 }
             });
             self.plugin_bar.append(&refresh_btn);
+
+            let retranslate_all_btn = gtk4::Button::builder()
+                .icon_name("kk-refresh-symbolic")
+                .css_classes(["flat"])
+                .tooltip_text("Re-translate all pages in chapter")
+                .focus_on_click(false)
+                .build();
+            let weak = Rc::downgrade(self);
+            retranslate_all_btn.connect_clicked(move |_| {
+                if let Some(coord) = weak.upgrade() {
+                    coord.retranslate_all_pages();
+                }
+            });
+            self.plugin_bar.append(&retranslate_all_btn);
         }
     }
 
     /// Re-runs active translation overlay plugins on currently visible pages.
     pub(super) fn retranslate_current_page(self: &Rc<Self>) {
-        let has_active = {
-            let suppressed = self.suppressed_plugins.borrow();
-            self.overlay_plugins
-                .borrow()
-                .iter()
-                .any(|p| !suppressed.contains(&p.package_name))
-        };
-        if has_active {
+        if self.has_active_overlay_plugin() {
             self.request_visible_pages(true);
         } else {
             self.ctx.toast("No active translation plugin");
+        }
+    }
+
+    fn has_active_overlay_plugin(&self) -> bool {
+        let suppressed = self.suppressed_plugins.borrow();
+        self.overlay_plugins
+            .borrow()
+            .iter()
+            .any(|p| !suppressed.contains(&p.package_name))
+    }
+
+    /// Re-runs active translation overlay plugins on every page in the current chapter,
+    /// prioritizing currently visible pages first.
+    pub(super) fn retranslate_all_pages(self: &Rc<Self>) {
+        if !self.has_active_overlay_plugin() {
+            self.ctx.toast("No active translation plugin");
+            return;
+        }
+        let pages = self.current_pages.borrow().clone();
+        if pages.is_empty() {
+            return;
+        }
+        let total = pages.len();
+        let visible: Vec<usize> = self
+            .visible_pages
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|&idx| idx < total)
+            .collect();
+        let ordered = ordered_retranslate_indices(total, &visible);
+        let visible_set: HashSet<usize> = visible.into_iter().collect();
+
+        {
+            let mut rem = self.retranslate_batch_remaining.borrow_mut();
+            rem.clear();
+            rem.extend(0..total);
+        }
+        self.retranslate_batch_total.set(total);
+        self.prefetch_progress.set((0, total));
+        self.ctx
+            .toast(&format!("Re-translating all {total} pages…"));
+
+        let mut to_resolve = Vec::new();
+        for idx in ordered {
+            let is_visible = visible_set.contains(&idx);
+            if self.page_meta.borrow().contains_key(&idx) {
+                self.request_page_for_active_plugins(idx, is_visible, true);
+            } else {
+                to_resolve.push((idx, pages[idx].clone(), is_visible));
+            }
+        }
+        if to_resolve.is_empty() {
+            return;
+        }
+
+        let Some(source) = self.page_source.borrow().clone() else {
+            for (idx, _, _) in to_resolve {
+                self.mark_batch_page_finished(idx);
+            }
+            return;
+        };
+
+        enum ResolveOutcome {
+            Ready {
+                idx: usize,
+                raw_path: String,
+                img_size: (u32, u32),
+                image_url: String,
+                is_visible: bool,
+            },
+            Failed {
+                idx: usize,
+            },
+        }
+
+        let ch_token = self.chapter_token.borrow().clone();
+        let ch_token_idle = ch_token.clone();
+        let ch_id = self.current_chapter_id.get();
+        let (tx, rx) = mpsc::channel::<ResolveOutcome>();
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local(move || {
+            let Some(coord) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if ch_token_idle.is_cancelled() || coord.current_chapter_id.get() != ch_id {
+                return glib::ControlFlow::Break;
+            }
+            loop {
+                match rx.try_recv() {
+                    Ok(ResolveOutcome::Ready {
+                        idx,
+                        raw_path,
+                        img_size,
+                        image_url,
+                        is_visible,
+                    }) => {
+                        {
+                            let mut map = coord.page_meta.borrow_mut();
+                            if let Some(meta) = map.get_mut(&idx) {
+                                meta.raw_path = raw_path;
+                                meta.img_w = img_size.0;
+                                meta.img_h = img_size.1;
+                                meta.page_count = total;
+                                meta.image_url = image_url;
+                            } else {
+                                map.insert(
+                                    idx,
+                                    PageMeta {
+                                        raw_path,
+                                        img_w: img_size.0,
+                                        img_h: img_size.1,
+                                        canvas: glib::WeakRef::new(),
+                                        hit_boxes: Vec::new(),
+                                        failed_dot_center: None,
+                                        page_count: total,
+                                        image_url,
+                                    },
+                                );
+                            }
+                        }
+                        coord.request_page_for_active_plugins(idx, is_visible, true);
+                    }
+                    Ok(ResolveOutcome::Failed { idx }) => {
+                        coord.mark_batch_page_finished(idx);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => return glib::ControlFlow::Break,
+                }
+            }
+        });
+
+        std::thread::spawn(move || {
+            for (idx, page, is_visible) in to_resolve {
+                if ch_token.is_cancelled() {
+                    break;
+                }
+                match source.resolved_page_path(&page, total, &ch_token) {
+                    Ok((raw_path, _)) => {
+                        let img_size = image::ImageReader::open(&raw_path)
+                            .ok()
+                            .and_then(|r| r.with_guessed_format().ok())
+                            .and_then(|r| r.into_dimensions().ok())
+                            .unwrap_or((0, 0));
+                        if tx
+                            .send(ResolveOutcome::Ready {
+                                idx,
+                                raw_path,
+                                img_size,
+                                image_url: page.image_url,
+                                is_visible,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            "retranslate-all: failed to resolve page {}: {err:#}",
+                            idx + 1
+                        );
+                        if tx.send(ResolveOutcome::Failed { idx }).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn mark_batch_page_finished(&self, page_index: usize) {
+        let mut rem = self.retranslate_batch_remaining.borrow_mut();
+        if rem.remove(&page_index) {
+            let total = self.retranslate_batch_total.get();
+            if rem.is_empty() {
+                self.retranslate_batch_total.set(0);
+                self.prefetch_progress.set((0, 0));
+            } else {
+                self.prefetch_progress
+                    .set((total.saturating_sub(rem.len()), total));
+            }
         }
     }
 
@@ -1506,11 +1764,13 @@ impl ReaderPluginCoordinator {
                 img_h: img_size.1,
                 canvas: canvas.downgrade(),
                 hit_boxes: Vec::new(),
+                failed_dot_center: None,
                 page_count,
                 image_url: image_url.to_owned(),
             },
         );
-        self.request_page_for_active_plugins(page_index, true, false);
+        let force = self.pending_force_refresh.borrow_mut().remove(&page_index);
+        self.request_page_for_active_plugins(page_index, true, force);
         canvas.queue_draw();
     }
 
@@ -1530,7 +1790,11 @@ impl ReaderPluginCoordinator {
     fn request_visible_pages(self: &Rc<Self>, force_refresh: bool) {
         let visible = self.visible_pages.borrow().clone();
         for idx in &visible {
-            self.request_page_for_active_plugins(*idx, true, force_refresh);
+            if force_refresh && !self.page_meta.borrow().contains_key(idx) {
+                self.pending_force_refresh.borrow_mut().insert(*idx);
+            } else {
+                self.request_page_for_active_plugins(*idx, true, force_refresh);
+            }
         }
         // In paged mode, prefetch up to next 3 pages if already registered.
         if let Some(&last) = visible.iter().max() {
@@ -1744,6 +2008,7 @@ impl ReaderPluginCoordinator {
                     .insert(key, PageStatus::Failed);
             }
         }
+        self.mark_batch_page_finished(outcome.page_index);
         self.redraw_page(outcome.page_index);
     }
 
@@ -1854,6 +2119,7 @@ impl ReaderPluginCoordinator {
         }
 
         // Top-right status indicator inside img_rect.
+        let mut failed_dot_center = None;
         if img_rect.w >= 48.0 && (any_processing || (any_failed && !any_boxes)) {
             let cx = img_rect.x + img_rect.w - 16.0;
             let cy = img_rect.y + 16.0;
@@ -1878,11 +2144,24 @@ impl ReaderPluginCoordinator {
                 cr.set_source_rgb(0.898, 0.451, 0.451); // #E57373
                 cr.arc(cx, cy, 5.5, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
+                failed_dot_center = Some((cx, cy));
             }
+        }
+        if let Some(meta) = self.page_meta.borrow_mut().get_mut(&page_index) {
+            meta.failed_dot_center = failed_dot_center;
         }
     }
 
     pub(super) fn handle_canvas_click(self: &Rc<Self>, page_index: usize, x: f64, y: f64) -> bool {
+        let failed_hit = {
+            let map = self.page_meta.borrow();
+            map.get(&page_index)
+                .is_some_and(|meta| is_failed_dot_hit(meta.failed_dot_center, x, y))
+        };
+        if failed_hit {
+            self.request_page_for_active_plugins(page_index, true, true);
+            return true;
+        }
         if !self.overlays_visible.get() {
             return false;
         }
@@ -2027,11 +2306,15 @@ impl ReaderPluginCoordinator {
             let orig_lbl_c = orig_lbl.clone();
             let trans_lbl_c = trans_lbl.clone();
             let btn_lbl_c = btn_lbl.clone();
+            let dialog_start = dialog.downgrade();
             retranslate_btn.connect_clicked(move |b| {
                 let Some(coord) = weak.upgrade() else {
                     return;
                 };
                 b.set_sensitive(false);
+                if let Some(d) = dialog_start.upgrade() {
+                    d.grab_focus();
+                }
                 btn_lbl_c.set_text("Re-translating…");
                 let sc = coord.ctx.sidecar_client();
                 let ch_id = coord.current_chapter_id.get();
@@ -2080,6 +2363,7 @@ impl ReaderPluginCoordinator {
                     },
                     move |res| {
                         btn_c.set_sensitive(true);
+                        btn_c.grab_focus();
                         btn_lbl_done.set_text("Re-translate");
                         let Some(coord) = weak_done.upgrade() else {
                             return;
@@ -2129,6 +2413,20 @@ impl ReaderPluginCoordinator {
         clamp.set_child(Some(&content));
         tv.set_content(Some(&clamp));
         dialog.set_child(Some(&tv));
+        dialog.set_focusable(true);
+        let esc_ctrl = gtk4::EventControllerKey::new();
+        esc_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let dialog_esc = dialog.downgrade();
+        esc_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape {
+                if let Some(d) = dialog_esc.upgrade() {
+                    d.close();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        dialog.add_controller(esc_ctrl);
         dialog.present(Some(&self.ctx.window));
     }
 }
@@ -2477,5 +2775,73 @@ mod tests {
         );
         assert!((parse_chapter_number("Chapter 12.5 - Bonus") - 12.5).abs() < 1e-6);
         assert!((parse_chapter_number("Prologue") - (-1.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn failed_dot_hit_test() {
+        let center = Some((100.0, 20.0));
+        assert!(is_failed_dot_hit(center, 100.0, 20.0));
+        assert!(is_failed_dot_hit(center, 108.0, 26.0));
+        assert!(is_failed_dot_hit(center, 114.0, 20.0));
+        assert!(!is_failed_dot_hit(center, 114.1, 20.0));
+        assert!(!is_failed_dot_hit(center, 100.0, 40.0));
+        assert!(!is_failed_dot_hit(None, 100.0, 20.0));
+    }
+
+    #[test]
+    fn ordered_retranslate_indices_prioritizes_visible_and_dedups() {
+        assert_eq!(
+            ordered_retranslate_indices(6, &[2, 3]),
+            vec![2, 3, 0, 1, 4, 5]
+        );
+        assert_eq!(
+            ordered_retranslate_indices(4, &[3, 3, 9, 1]),
+            vec![3, 1, 0, 2]
+        );
+        assert_eq!(ordered_retranslate_indices(0, &[0, 1]), Vec::<usize>::new());
+        assert_eq!(ordered_retranslate_indices(3, &[]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn should_retry_overlay_error_classifies_transient_vs_permanent() {
+        assert!(should_retry_overlay_error(&anyhow::anyhow!(
+            "request timed out"
+        )));
+        assert!(should_retry_overlay_error(&anyhow::anyhow!(
+            "connection reset by peer"
+        )));
+        assert!(!should_retry_overlay_error(&anyhow::anyhow!(
+            "Set the Fukidashi Server address in plugin settings"
+        )));
+        assert!(!should_retry_overlay_error(&anyhow::anyhow!(
+            "plugin is not trusted"
+        )));
+        assert!(!should_retry_overlay_error(&anyhow::anyhow!(
+            "plugin is not enabled"
+        )));
+        assert!(!should_retry_overlay_error(&anyhow::Error::new(
+            PluginRpcError {
+                code: PLUGIN_ERR_NOT_SUPPORTED,
+                message: "unsupported".into(),
+            }
+        )));
+        assert!(!should_retry_overlay_error(&anyhow::Error::new(
+            PluginRpcError {
+                code: PLUGIN_ERR_BAD_ARGS,
+                message: "bad args".into(),
+            }
+        )));
+        assert!(!should_retry_overlay_error(&anyhow::Error::new(
+            PluginRpcError {
+                code: PLUGIN_ERR_FORBIDDEN,
+                message: "forbidden".into(),
+            }
+        )));
+        assert!(should_retry_overlay_error(&anyhow::Error::new(
+            PluginRpcError {
+                code: crate::sidecar::PLUGIN_ERR_INTERNAL,
+                message: "temporary failure".into(),
+            }
+        )));
     }
 }

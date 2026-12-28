@@ -148,6 +148,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
                 }
             };
 
+            let disabled = ctx_c.data.borrow().disabled_sources.clone();
             let sources: Vec<(String, SourceInfo)> = ctx_c
                 .extensions
                 .borrow()
@@ -155,7 +156,10 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
                 .flat_map(|ext| {
                     ext.sources
                         .iter()
-                        .filter(|s| selected_lang.as_ref().is_none_or(|l| l == &s.lang))
+                        .filter(|s| {
+                            !disabled.contains(&s.id)
+                                && selected_lang.as_ref().is_none_or(|l| l == &s.lang)
+                        })
                         .map(|s| (ext.package_name.clone(), s.clone()))
                 })
                 .collect();
@@ -295,8 +299,12 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
             let mut lang_set = BTreeSet::new();
             let mut source_count = 0usize;
             let installed_count = ctx_c.extensions.borrow().len();
+            let disabled = ctx_c.data.borrow().disabled_sources.clone();
             for ext in ctx_c.extensions.borrow().iter() {
                 for src in &ext.sources {
+                    if disabled.contains(&src.id) {
+                        continue;
+                    }
                     source_count += 1;
                     lang_set.insert(src.lang.clone());
                 }

@@ -233,7 +233,7 @@ fn build_ui(app: &adw::Application) {
     let settings = build_settings_view(&ctx);
 
     content_stack.add_named(&library.widget, Some("library"));
-    content_stack.add_named(&updates, Some("updates"));
+    content_stack.add_named(&updates.widget, Some("updates"));
     content_stack.add_named(&history.widget, Some("history"));
     content_stack.add_named(&downloads.widget, Some("downloads"));
     content_stack.add_named(&browse.widget, Some("browse"));
@@ -614,6 +614,44 @@ fn build_ui(app: &adw::Application) {
 
     start_extension_loader(&ctx);
     resume_downloads(&ctx);
+
+    {
+        let ctx_auto = ctx.clone();
+        let trigger = Rc::clone(&updates.trigger_check);
+        gtk4::glib::timeout_add_seconds_local_once(6, move || {
+            let (schedule, last_ms) = {
+                let d = ctx_auto.data.borrow();
+                (d.prefs.library_auto_update, d.prefs.last_library_update_ms)
+            };
+            let due = match schedule {
+                crate::model::LibraryAutoUpdate::Off => false,
+                crate::model::LibraryAutoUpdate::OnStartup => true,
+                other => other.interval_ms().is_some_and(|interval| {
+                    crate::store::now_ms().saturating_sub(last_ms) >= interval
+                }),
+            };
+            if due {
+                trigger(true);
+            }
+        });
+    }
+    {
+        let ctx_auto = ctx.clone();
+        let trigger = Rc::clone(&updates.trigger_check);
+        gtk4::glib::timeout_add_seconds_local(300, move || {
+            let (schedule, last_ms) = {
+                let d = ctx_auto.data.borrow();
+                (d.prefs.library_auto_update, d.prefs.last_library_update_ms)
+            };
+            if schedule
+                .interval_ms()
+                .is_some_and(|interval| crate::store::now_ms().saturating_sub(last_ms) >= interval)
+            {
+                trigger(true);
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
+    }
 
     window.present();
     let renderer = window.renderer().map(|renderer| renderer.type_().name());

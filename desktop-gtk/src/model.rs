@@ -335,15 +335,94 @@ impl ReaderScale {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReaderBackground {
+    #[default]
+    Dark,
+    Black,
+    Gray,
+    White,
+}
+
+impl ReaderBackground {
+    pub const ALL: [Self; 4] = [Self::Dark, Self::Black, Self::Gray, Self::White];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Black => "Black",
+            Self::Gray => "Gray",
+            Self::White => "White",
+        }
+    }
+
+    #[must_use]
+    pub fn css_class(self) -> Option<&'static str> {
+        match self {
+            Self::Dark => None,
+            Self::Black => Some("reader-bg-black"),
+            Self::Gray => Some("reader-bg-gray"),
+            Self::White => Some("reader-bg-white"),
+        }
+    }
+
+    #[must_use]
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or(Self::Dark)
+    }
+
+    #[must_use]
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::Dark => 0,
+            Self::Black => 1,
+            Self::Gray => 2,
+            Self::White => 3,
+        }
+    }
+}
+
+pub const WEBTOON_SIDE_PADDING_OPTIONS: [u8; 6] = [0, 5, 10, 15, 20, 25];
+
+#[must_use]
+pub fn webtoon_side_padding_index(pct: u8) -> usize {
+    WEBTOON_SIDE_PADDING_OPTIONS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, opt)| (**opt).abs_diff(pct))
+        .map_or(0, |(idx, _)| idx)
+}
+
+#[must_use]
+pub fn webtoon_side_padding_from_index(idx: usize) -> u8 {
+    WEBTOON_SIDE_PADDING_OPTIONS
+        .get(idx)
+        .copied()
+        .unwrap_or(WEBTOON_SIDE_PADDING_OPTIONS[WEBTOON_SIDE_PADDING_OPTIONS.len() - 1])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum LibrarySort {
     #[default]
     AddedDesc,
     LastReadDesc,
     TitleAsc,
     TitleDesc,
+    UnreadDesc,
+    LatestChapterDesc,
 }
 
 impl LibrarySort {
+    pub const ALL: &'static [Self] = &[
+        Self::AddedDesc,
+        Self::LastReadDesc,
+        Self::TitleAsc,
+        Self::TitleDesc,
+        Self::UnreadDesc,
+        Self::LatestChapterDesc,
+    ];
+
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -351,8 +430,144 @@ impl LibrarySort {
             Self::LastReadDesc => "Last read",
             Self::TitleAsc => "Title (A–Z)",
             Self::TitleDesc => "Title (Z–A)",
+            Self::UnreadDesc => "Unread count",
+            Self::LatestChapterDesc => "Latest chapter",
         }
     }
+
+    #[must_use]
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::AddedDesc => 0,
+            Self::LastReadDesc => 1,
+            Self::TitleAsc => 2,
+            Self::TitleDesc => 3,
+            Self::UnreadDesc => 4,
+            Self::LatestChapterDesc => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LibraryFilter {
+    #[serde(default)]
+    pub unread_only: bool,
+    #[serde(default)]
+    pub downloaded_only: bool,
+    #[serde(default)]
+    pub completed_only: bool,
+}
+
+impl LibraryFilter {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.unread_only || self.downloaded_only || self.completed_only
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LibraryAutoUpdate {
+    #[default]
+    Off,
+    OnStartup,
+    Every6Hours,
+    Every12Hours,
+    Every24Hours,
+}
+
+impl LibraryAutoUpdate {
+    pub const ALL: &'static [Self] = &[
+        Self::Off,
+        Self::OnStartup,
+        Self::Every6Hours,
+        Self::Every12Hours,
+        Self::Every24Hours,
+    ];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::OnStartup => "On startup",
+            Self::Every6Hours => "Every 6 hours",
+            Self::Every12Hours => "Every 12 hours",
+            Self::Every24Hours => "Every 24 hours",
+        }
+    }
+
+    #[must_use]
+    pub fn interval_ms(self) -> Option<u64> {
+        const HOUR_MS: u64 = 60 * 60 * 1000;
+        match self {
+            Self::Off | Self::OnStartup => None,
+            Self::Every6Hours => Some(6 * HOUR_MS),
+            Self::Every12Hours => Some(12 * HOUR_MS),
+            Self::Every24Hours => Some(24 * HOUR_MS),
+        }
+    }
+
+    #[must_use]
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::OnStartup => 1,
+            Self::Every6Hours => 2,
+            Self::Every12Hours => 3,
+            Self::Every24Hours => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MangaReaderOverrides {
+    #[serde(default)]
+    pub mode: Option<ReaderMode>,
+    #[serde(default)]
+    pub direction: Option<ReadingDirection>,
+    #[serde(default)]
+    pub scale: Option<ReaderScale>,
+}
+
+impl MangaReaderOverrides {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mode.is_none() && self.direction.is_none() && self.scale.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MangaChapterStats {
+    #[serde(default)]
+    pub chapter_urls: Vec<String>,
+    #[serde(default)]
+    pub latest_upload_ms: u64,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentUpdateEntry {
+    pub manga_key: String,
+    pub manga_title: String,
+    pub source_name: String,
+    pub chapter: ChapterItem,
+    #[serde(default)]
+    pub found_at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,12 +581,22 @@ pub struct AppPrefs {
     #[serde(default)]
     pub reader_scale: ReaderScale,
     #[serde(default)]
+    pub reader_background: ReaderBackground,
+    #[serde(default)]
+    pub webtoon_side_padding: u8,
+    #[serde(default)]
     pub library_sort: LibrarySort,
+    #[serde(default)]
+    pub library_filter: LibraryFilter,
+    #[serde(default)]
+    pub library_auto_update: LibraryAutoUpdate,
+    #[serde(default)]
+    pub last_library_update_ms: u64,
     #[serde(default)]
     pub default_category_id: Option<u64>,
     #[serde(default = "default_true")]
     pub show_nsfw_in_repos: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_plugin_overlay_borders: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_start: bool,
@@ -406,10 +631,15 @@ impl Default for AppPrefs {
             reader_mode: ReaderMode::Auto,
             reading_direction: ReadingDirection::LeftToRight,
             reader_scale: ReaderScale::FitWidth,
+            reader_background: ReaderBackground::Dark,
+            webtoon_side_padding: 0,
             library_sort: LibrarySort::AddedDesc,
+            library_filter: LibraryFilter::default(),
+            library_auto_update: LibraryAutoUpdate::Off,
+            last_library_update_ms: 0,
             default_category_id: None,
             show_nsfw_in_repos: true,
-            show_plugin_overlay_borders: true,
+            show_plugin_overlay_borders: false,
             check_updates_on_start: true,
             sidecar_cmd: None,
             spike_apks_dir: None,
@@ -480,6 +710,8 @@ pub struct SourcePrefItem {
     pub entries: Vec<String>,
     #[serde(default)]
     pub entry_values: Vec<String>,
+    #[serde(default)]
+    pub clickable: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -557,16 +789,62 @@ pub struct AppStateData {
     #[serde(default)]
     pub progress: BTreeMap<String, ReadingProgress>,
     #[serde(default)]
+    pub chapter_stats: BTreeMap<String, MangaChapterStats>,
+    #[serde(default)]
+    pub bookmarked_chapters: BTreeSet<String>,
+    #[serde(default)]
+    pub reader_overrides: BTreeMap<String, MangaReaderOverrides>,
+    #[serde(default)]
+    pub custom_covers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub recent_updates: Vec<RecentUpdateEntry>,
+    #[serde(default)]
     pub downloads: Vec<DownloadEntry>,
     #[serde(default)]
     pub plugins: Vec<SavedPlugin>,
     #[serde(default)]
     pub trusted_packages: BTreeSet<String>,
+    /// Source IDs explicitly disabled by the user (hidden from Browse, Global Search, Migrate).
+    #[serde(default)]
+    pub disabled_sources: BTreeSet<String>,
     /// Per-plugin allowed category IDs ("0" = Uncategorized) for reader auto-enable; empty set = all categories.
     #[serde(default)]
     pub plugin_auto_enable_categories: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     pub prefs: AppPrefs,
+}
+
+/// Map common Mihon ISO language codes to readable display names.
+#[must_use]
+pub fn language_display_name(code: &str) -> String {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "en" => "English".to_owned(),
+        "ja" => "Japanese".to_owned(),
+        "id" => "Bahasa Indonesia".to_owned(),
+        "ms" => "Bahasa Melayu".to_owned(),
+        "es" => "Español".to_owned(),
+        "es-419" => "Español (Latin America)".to_owned(),
+        "pt" => "Português".to_owned(),
+        "pt-br" => "Português (Brasil)".to_owned(),
+        "fr" => "Français".to_owned(),
+        "de" => "Deutsch".to_owned(),
+        "it" => "Italiano".to_owned(),
+        "ru" => "Русский".to_owned(),
+        "ko" => "한국어".to_owned(),
+        "zh" => "中文".to_owned(),
+        "zh-hans" => "中文 (简体)".to_owned(),
+        "zh-hant" => "中文 (繁體)".to_owned(),
+        "th" => "ไทย".to_owned(),
+        "vi" => "Tiếng Việt".to_owned(),
+        "ar" => "العربية".to_owned(),
+        "tr" => "Türkçe".to_owned(),
+        "pl" => "Polski".to_owned(),
+        "nl" => "Nederlands".to_owned(),
+        "uk" => "Українська".to_owned(),
+        "all" => "Multi / All".to_owned(),
+        "other" => "Other".to_owned(),
+        _ => code.to_uppercase(),
+    }
 }
 
 /// Plugin metadata reported by the host/manager `plugin.*` RPCs.
@@ -1301,5 +1579,121 @@ mod plugin_model_tests {
         assert!(info.supports_desktop());
         assert!(info.supports_content_type("manga"));
         assert!(!info.supports_content_type("novel"));
+    }
+
+    #[test]
+    fn reader_background_helpers_and_serde() {
+        for (idx, (bg, expected_json, expected_css)) in [
+            (ReaderBackground::Dark, "\"DARK\"", None),
+            (
+                ReaderBackground::Black,
+                "\"BLACK\"",
+                Some("reader-bg-black"),
+            ),
+            (ReaderBackground::Gray, "\"GRAY\"", Some("reader-bg-gray")),
+            (
+                ReaderBackground::White,
+                "\"WHITE\"",
+                Some("reader-bg-white"),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                serde_json::to_string(&bg).expect("serialize background"),
+                expected_json
+            );
+            let parsed: ReaderBackground =
+                serde_json::from_str(expected_json).expect("deserialize background");
+            assert_eq!(parsed, bg);
+            assert_eq!(bg.to_index(), idx);
+            assert_eq!(ReaderBackground::from_index(idx), bg);
+            assert_eq!(bg.css_class(), expected_css);
+        }
+        assert_eq!(ReaderBackground::from_index(99), ReaderBackground::Dark);
+    }
+
+    #[test]
+    fn webtoon_side_padding_helpers() {
+        for (idx, pct) in WEBTOON_SIDE_PADDING_OPTIONS.into_iter().enumerate() {
+            assert_eq!(webtoon_side_padding_index(pct), idx);
+            assert_eq!(webtoon_side_padding_from_index(idx), pct);
+        }
+        assert_eq!(webtoon_side_padding_index(2), 0);
+        assert_eq!(webtoon_side_padding_index(3), 1);
+        assert_eq!(webtoon_side_padding_index(7), 1);
+        assert_eq!(webtoon_side_padding_index(8), 2);
+        assert_eq!(webtoon_side_padding_index(255), 5);
+        assert_eq!(webtoon_side_padding_from_index(99), 25);
+    }
+
+    #[test]
+    fn source_pref_item_serde_multi_select_and_info() {
+        let multi: SourcePrefItem = serde_json::from_str(
+            r#"{
+                "key": "langs",
+                "type": "MULTI_SELECT",
+                "title": "Languages",
+                "summary": "Pick languages",
+                "enabled": true,
+                "stringSet": ["en", "ja"],
+                "entries": ["English", "Japanese", "French"],
+                "entryValues": ["en", "ja", "fr"]
+            }"#,
+        )
+        .expect("deserialize multi select");
+        assert_eq!(multi.kind, "MULTI_SELECT");
+        assert_eq!(multi.string_set, vec!["en", "ja"]);
+        assert_eq!(multi.entries, vec!["English", "Japanese", "French"]);
+        assert_eq!(multi.entry_values, vec!["en", "ja", "fr"]);
+        assert!(!multi.clickable);
+
+        let info_click: SourcePrefItem = serde_json::from_str(
+            r#"{
+                "key": "clear",
+                "type": "INFO",
+                "title": "Clear cookies",
+                "clickable": true
+            }"#,
+        )
+        .expect("deserialize clickable info");
+        assert_eq!(info_click.kind, "INFO");
+        assert!(info_click.enabled);
+        assert!(info_click.clickable);
+
+        let info_plain: SourcePrefItem = serde_json::from_str(
+            r#"{
+                "key": "note",
+                "type": "INFO",
+                "title": "Note"
+            }"#,
+        )
+        .expect("deserialize plain info");
+        assert!(!info_plain.clickable);
+    }
+
+    #[test]
+    fn disabled_sources_defaults_empty_and_round_trips() {
+        let empty: AppStateData = serde_json::from_str("{}").expect("deserialize empty state");
+        assert!(empty.disabled_sources.is_empty());
+
+        let mut state = AppStateData::default();
+        state.disabled_sources.insert("src-1".to_owned());
+        state.disabled_sources.insert("src-2".to_owned());
+        let json = serde_json::to_string(&state).expect("serialize state");
+        let parsed: AppStateData = serde_json::from_str(&json).expect("deserialize state");
+        assert_eq!(parsed.disabled_sources, state.disabled_sources);
+    }
+
+    #[test]
+    fn language_display_name_maps_common_and_fallback() {
+        assert_eq!(language_display_name("en"), "English");
+        assert_eq!(language_display_name("ja"), "Japanese");
+        assert_eq!(language_display_name("pt-BR"), "Português (Brasil)");
+        assert_eq!(language_display_name("zh-Hans"), "中文 (简体)");
+        assert_eq!(language_display_name("all"), "Multi / All");
+        assert_eq!(language_display_name("other"), "Other");
+        assert_eq!(language_display_name("xx"), "XX");
     }
 }

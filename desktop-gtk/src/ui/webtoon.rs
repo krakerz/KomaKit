@@ -13,6 +13,7 @@ use crate::ui::reader::PageSource;
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
@@ -195,6 +196,7 @@ pub(super) struct Strip {
     /// Sum and count of the decoded pages' `height / width`.
     aspect: Cell<(f64, u32)>,
     handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    loaded_paths: RefCell<HashMap<usize, String>>,
     on_page: Box<dyn Fn(usize)>,
 }
 
@@ -272,6 +274,7 @@ impl Strip {
             queued: Cell::new(false),
             aspect: Cell::new((0.0, 0)),
             handlers: RefCell::new(Vec::new()),
+            loaded_paths: RefCell::new(HashMap::new()),
             on_page: Box::new(on_page),
         });
 
@@ -338,6 +341,33 @@ impl Strip {
         let page = step_target(&tops, adj.value(), delta);
         self.pin.set(None);
         adj.set_value(tops.get(page).copied().unwrap_or(0.0));
+        self.schedule();
+    }
+
+    /// Returns the local image path recorded for `index`, if decoded.
+    pub(super) fn loaded_path(&self, index: usize) -> Option<String> {
+        self.loaded_paths.borrow().get(&index).cloned()
+    }
+
+    /// Scrolls to the top of page `index` (clamped to the valid page range).
+    pub(super) fn scroll_to_page(self: &Rc<Self>, index: usize) {
+        let tops = self.tops();
+        let pages = tops.len().saturating_sub(1);
+        if pages == 0 {
+            return;
+        }
+        let page = index.min(pages - 1);
+        if !self.placed.get() {
+            self.pin.set(Some(page));
+            return;
+        }
+        self.pin.set(None);
+        self.held.set(false);
+        let total = tops.last().copied().unwrap_or(0.0);
+        let adj = self.scroll.vadjustment();
+        let target = tops.get(page).copied().unwrap_or(0.0);
+        let max_val = (total - adj.page_size()).max(0.0);
+        self.set_position(target.clamp(0.0, max_val), total);
         self.schedule();
     }
 
@@ -520,6 +550,9 @@ impl Strip {
                     }
                 };
                 if let Some((total, image_url, canvas)) = notify {
+                    self.loaded_paths
+                        .borrow_mut()
+                        .insert(index, raw_path.clone());
                     self.plugins.on_page_image_ready(
                         index,
                         &raw_path,

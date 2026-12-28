@@ -6,8 +6,9 @@ use crate::app::{
     spawn_image_job,
 };
 use crate::model::{
-    ChapterItem, MangaItem, PageItem, PluginContentType, ReaderMode, ReaderRenderConfig,
-    ReaderScale, ReadingDirection, ReadingProgress,
+    ChapterItem, MangaItem, PageItem, PluginContentType, ReaderBackground, ReaderMode,
+    ReaderRenderConfig, ReaderScale, ReadingDirection, ReadingProgress,
+    WEBTOON_SIDE_PADDING_OPTIONS, webtoon_side_padding_from_index, webtoon_side_padding_index,
 };
 use crate::shortcuts::{self, KeyCombo, ShortcutAction, ShortcutScope};
 use crate::sidecar::{CancelToken, ChapterRef, MangaRef, SidecarClient};
@@ -21,6 +22,8 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -197,6 +200,15 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     title_box.append(&manga_lbl);
     title_box.append(&ch_lbl);
     header.pack_start(&title_box);
+    let chapters_popover = gtk4::Popover::new();
+    let chapters_btn = gtk4::MenuButton::builder()
+        .label("Chapters")
+        .popover(&chapters_popover)
+        .focus_on_click(false)
+        .tooltip_text("Jump to chapter")
+        .css_classes(["flat"])
+        .build();
+    header.pack_start(&chapters_btn);
     // Keep title_widget empty so AdwHeaderBar does not center-float the window title.
     header.set_title_widget(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
 
@@ -217,7 +229,8 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     });
     mode_dd.set_tooltip_text(Some("Reading mode"));
 
-    let initial_dir = ctx.data.borrow().prefs.reading_direction;
+    let (_eff_mode, initial_dir, initial_scale) =
+        crate::store::effective_reader_prefs(&ctx.data.borrow(), &target.manga.key());
     let dir_dd = gtk4::DropDown::new(
         Some(gtk4::StringList::new(&[
             ReadingDirection::LeftToRight.label(),
@@ -231,7 +244,6 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     });
     dir_dd.set_tooltip_text(Some("Paged reading direction"));
 
-    let initial_scale = ctx.data.borrow().prefs.reader_scale;
     let scale_dd = gtk4::DropDown::new(
         Some(gtk4::StringList::new(&[
             ReaderScale::FitWidth.label(),
@@ -266,7 +278,109 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         .tooltip_text("Open in separate window")
         .visible(!is_popout)
         .build();
+    let actions_popover = gtk4::Popover::new();
+    let actions_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    actions_box.set_margin_top(8);
+    actions_box.set_margin_bottom(8);
+    actions_box.set_margin_start(8);
+    actions_box.set_margin_end(8);
+    let save_page_btn = gtk4::Button::builder()
+        .label("Save current page…")
+        .css_classes(["flat"])
+        .halign(gtk4::Align::Fill)
+        .build();
+    let copy_page_btn = gtk4::Button::builder()
+        .label("Copy current page")
+        .css_classes(["flat"])
+        .halign(gtk4::Align::Fill)
+        .build();
+    let (initial_bg, initial_side_padding) = {
+        let data = ctx.data.borrow();
+        (
+            data.prefs.reader_background,
+            data.prefs.webtoon_side_padding,
+        )
+    };
+    let zoom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let zoom_lbl = gtk4::Label::builder()
+        .label("Zoom")
+        .hexpand(true)
+        .xalign(0.0)
+        .build();
+    let zoom_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    zoom_controls.add_css_class("linked");
+    let zoom_out_btn = gtk4::Button::builder()
+        .label("−")
+        .focus_on_click(false)
+        .tooltip_text("Zoom out")
+        .build();
+    let zoom_reset_btn = gtk4::Button::builder()
+        .label("100%")
+        .focus_on_click(false)
+        .tooltip_text("Reset zoom")
+        .build();
+    let zoom_in_btn = gtk4::Button::builder()
+        .label("+")
+        .focus_on_click(false)
+        .tooltip_text("Zoom in")
+        .build();
+    zoom_controls.append(&zoom_out_btn);
+    zoom_controls.append(&zoom_reset_btn);
+    zoom_controls.append(&zoom_in_btn);
+    zoom_row.append(&zoom_lbl);
+    zoom_row.append(&zoom_controls);
+
+    let bg_labels: Vec<&str> = ReaderBackground::ALL.iter().map(|bg| bg.label()).collect();
+    let bg_dd = gtk4::DropDown::from_strings(&bg_labels);
+    bg_dd.set_selected(initial_bg.to_index() as u32);
+    let bg_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let bg_lbl = gtk4::Label::builder()
+        .label("Background")
+        .hexpand(true)
+        .xalign(0.0)
+        .build();
+    bg_row.append(&bg_lbl);
+    bg_row.append(&bg_dd);
+
+    let pad_labels: Vec<String> = WEBTOON_SIDE_PADDING_OPTIONS
+        .iter()
+        .map(|pct| format!("{pct}%"))
+        .collect();
+    let pad_label_refs: Vec<&str> = pad_labels.iter().map(String::as_str).collect();
+    let pad_dd = gtk4::DropDown::from_strings(&pad_label_refs);
+    pad_dd.set_selected(webtoon_side_padding_index(initial_side_padding) as u32);
+    let pad_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let pad_lbl = gtk4::Label::builder()
+        .label("Side padding")
+        .hexpand(true)
+        .xalign(0.0)
+        .build();
+    pad_row.append(&pad_lbl);
+    pad_row.append(&pad_dd);
+
+    actions_box.append(&save_page_btn);
+    actions_box.append(&copy_page_btn);
+    actions_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    actions_box.append(&zoom_row);
+    actions_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    actions_box.append(&bg_row);
+    actions_box.append(&pad_row);
+    actions_popover.set_child(Some(&actions_box));
+    let actions_btn = gtk4::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .popover(&actions_popover)
+        .css_classes(["flat"])
+        .focus_on_click(false)
+        .tooltip_text("Page & reader actions")
+        .build();
+    header.pack_end(&actions_btn);
     header.pack_end(&popout_btn);
+    let spread_offset_btn = gtk4::ToggleButton::builder()
+        .label("Offset")
+        .tooltip_text("Shift two-page spread by 1 page (keep page 1 as single cover)")
+        .focus_on_click(false)
+        .visible(false)
+        .build();
     let dropdowns = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     dropdowns.set_halign(gtk4::Align::Center);
     let plugin_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
@@ -275,6 +389,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     dropdowns.append(&plugin_bar);
     dropdowns.append(&mode_dd);
     dropdowns.append(&dir_dd);
+    dropdowns.append(&spread_offset_btn);
     dropdowns.append(&scale_dd);
     header.pack_end(&dropdowns);
     tv.add_top_bar(&header);
@@ -285,6 +400,20 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     tv.add_top_bar(&second_bar);
 
     // Bottom navigation bar
+    let scrubber = gtk4::Scale::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .draw_value(false)
+        .hexpand(true)
+        .focus_on_click(false)
+        .css_classes(["reader-scrubber"])
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(4)
+        .build();
+    scrubber.set_range(1.0, 1.0);
+    scrubber.set_increments(1.0, 1.0);
+    scrubber.set_sensitive(false);
+
     let bottom = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     bottom.set_margin_start(12);
     bottom.set_margin_end(12);
@@ -318,6 +447,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     bottom.append(&page_lbl);
     bottom.append(&next_pg_btn);
     bottom.append(&next_ch_btn);
+    tv.add_bottom_bar(&scrubber);
     tv.add_bottom_bar(&narrow_page_lbl);
     tv.add_bottom_bar(&bottom);
     let bin = adaptive_bin(
@@ -347,6 +477,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         .focusable(true)
         .css_classes(["reader-canvas"])
         .build();
+    apply_reader_background(&scroll, initial_bg);
     let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     container.set_halign(gtk4::Align::Center);
     container.set_valign(gtk4::Align::Start);
@@ -355,13 +486,6 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     scroll.connect_map(|s| {
         s.grab_focus();
     });
-    let click = gtk4::GestureClick::new();
-    click.connect_pressed(|g, _, _, _| {
-        if let Some(w) = g.widget() {
-            w.grab_focus();
-        }
-    });
-    scroll.add_controller(click);
 
     let initial_ct = if target.mode == ReaderMode::Webtoon {
         PluginContentType::Webtoon
@@ -377,6 +501,9 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         ch_lbl,
         page_lbl,
         dir_dd: dir_dd.clone(),
+        spread_offset_btn: spread_offset_btn.clone(),
+        scrubber: scrubber.clone(),
+        syncing_scrubber: Cell::new(false),
         prev_pg_btn: prev_pg_btn.clone(),
         next_pg_btn: next_pg_btn.clone(),
         scroll: scroll.clone(),
@@ -388,7 +515,12 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         detected: Cell::new(ReaderMode::Webtoon),
         dir: Cell::new(initial_dir),
         scale: Cell::new(initial_scale),
+        zoom: Cell::new(1.0),
+        zoom_reset_btn: zoom_reset_btn.clone(),
+        side_padding: Cell::new(initial_side_padding),
+        spread_offset: Cell::new(false),
         pages: RefCell::new(Vec::new()),
+        loaded_page_paths: Rc::new(RefCell::new(HashMap::new())),
         status: Cell::new(NO_PAGES),
         chapter_token: RefCell::new(CancelToken::new()),
         render_token: RefCell::new(CancelToken::new()),
@@ -471,6 +603,286 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         });
     });
     let weak = Rc::downgrade(&reader);
+    zoom_out_btn.connect_clicked(move |_| with(&weak, |r| r.set_zoom(r.zoom.get() - ZOOM_STEP)));
+    let weak = Rc::downgrade(&reader);
+    zoom_in_btn.connect_clicked(move |_| with(&weak, |r| r.set_zoom(r.zoom.get() + ZOOM_STEP)));
+    let weak = Rc::downgrade(&reader);
+    zoom_reset_btn.connect_clicked(move |_| with(&weak, |r| r.set_zoom(1.0)));
+    let weak = Rc::downgrade(&reader);
+    bg_dd.connect_selected_notify(move |dd| {
+        let bg = ReaderBackground::from_index(dd.selected() as usize);
+        with(&weak, |r| {
+            r.ctx.data.borrow_mut().prefs.reader_background = bg;
+            r.ctx.persist();
+            apply_reader_background(&r.scroll, bg);
+        });
+    });
+    let weak = Rc::downgrade(&reader);
+    pad_dd.connect_selected_notify(move |dd| {
+        let pct = webtoon_side_padding_from_index(dd.selected() as usize);
+        with(&weak, |r| {
+            r.side_padding.set(pct);
+            r.ctx.data.borrow_mut().prefs.webtoon_side_padding = pct;
+            r.ctx.persist();
+            if let Some(strip) = r.strip.borrow().clone() {
+                let pane = r.pane_size().unwrap_or(FALLBACK_PANE);
+                strip.set_target(scale_target(webtoon_target(pane, pct), r.zoom.get()));
+            }
+        });
+    });
+
+    let click = gtk4::GestureClick::new();
+    let weak = Rc::downgrade(&reader);
+    click.connect_pressed(move |g, n_press, _, _| {
+        if n_press == 1 {
+            if let Some(w) = g.widget() {
+                w.grab_focus();
+            }
+        } else if n_press == 2 {
+            with(&weak, |r| {
+                let next = if (r.zoom.get() - 1.0).abs() < 0.05 {
+                    DOUBLE_CLICK_ZOOM
+                } else {
+                    1.0
+                };
+                r.set_zoom(next);
+            });
+        }
+    });
+    scroll.add_controller(click);
+
+    let scroll_zoom = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+    scroll_zoom.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let weak = Rc::downgrade(&reader);
+    scroll_zoom.connect_scroll(move |ctrl, _, dy| {
+        if ctrl
+            .current_event_state()
+            .contains(gdk::ModifierType::CONTROL_MASK)
+            && dy != 0.0
+        {
+            let delta = if dy < 0.0 { ZOOM_STEP } else { -ZOOM_STEP };
+            with(&weak, |r| r.set_zoom(r.zoom.get() + delta));
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    scroll.add_controller(scroll_zoom);
+
+    let drag_pan = gtk4::GestureDrag::builder().button(1).build();
+    let drag_start = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
+    let scroll_begin = scroll.clone();
+    let drag_start_begin = Rc::clone(&drag_start);
+    drag_pan.connect_drag_begin(move |_, _, _| {
+        drag_start_begin.set((
+            scroll_begin.hadjustment().value(),
+            scroll_begin.vadjustment().value(),
+        ));
+    });
+    let weak = Rc::downgrade(&reader);
+    drag_pan.connect_drag_update(move |_, ox, oy| {
+        let (start_h, start_v) = drag_start.get();
+        with(&weak, |r| {
+            let hadj = r.scroll.hadjustment();
+            let vadj = r.scroll.vadjustment();
+            if r.zoom.get() > 1.01 || hadj.upper() > hadj.page_size() + 1.0 {
+                hadj.set_value(start_h - ox);
+                vadj.set_value(start_v - oy);
+            }
+        });
+    });
+    scroll.add_controller(drag_pan);
+
+    let weak = Rc::downgrade(&reader);
+    spread_offset_btn.connect_toggled(move |btn| {
+        with(&weak, |r| {
+            r.spread_offset.set(btn.is_active());
+            r.render();
+        });
+    });
+    let weak = Rc::downgrade(&reader);
+    scrubber.connect_value_changed(move |s| {
+        with(&weak, |r| {
+            if r.syncing_scrubber.get() {
+                return;
+            }
+            let total = r.pages.borrow().len();
+            if total == 0 {
+                return;
+            }
+            let target = (s.value().round() as usize)
+                .saturating_sub(1)
+                .min(total - 1);
+            if r.effective_mode() == ReaderMode::Webtoon {
+                if let Some(strip) = r.strip.borrow().clone() {
+                    strip.scroll_to_page(target);
+                }
+                r.cur_page.set(target);
+                r.page_lbl
+                    .set_text(&format!("Page {} / {total} ({})", target + 1, r.auto_tag()));
+                return;
+            }
+            let prev = r.cur_page.replace(target);
+            if prev != target {
+                r.plugins.on_page_changed(target, total);
+            }
+            r.render();
+        });
+    });
+    let weak = Rc::downgrade(&reader);
+    chapters_popover.connect_show(move |pop| {
+        let Some(r) = weak.upgrade() else {
+            return;
+        };
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let active_idx = r.ch_idx.get();
+        let manga_key = r.manga.key();
+        {
+            let data = r.ctx.data.borrow();
+            for (idx, ch) in r.chapters.iter().enumerate() {
+                let is_current = idx == active_idx;
+                let is_bookmarked = crate::store::is_chapter_bookmarked(&data, &manga_key, &ch.url);
+                let is_completed = data
+                    .progress
+                    .get(&ReadingProgress::key(&manga_key, &ch.url))
+                    .is_some_and(|p| p.completed);
+
+                let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                row_box.set_margin_top(6);
+                row_box.set_margin_bottom(6);
+                row_box.set_margin_start(10);
+                row_box.set_margin_end(10);
+
+                let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                text_col.set_hexpand(true);
+                let title_text = if is_bookmarked {
+                    format!("★ {}", ch.name)
+                } else {
+                    ch.name.clone()
+                };
+                let title = gtk4::Label::new(Some(&title_text));
+                title.set_xalign(0.0);
+                title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                if is_current {
+                    title.add_css_class("accent");
+                }
+                text_col.append(&title);
+                if is_completed {
+                    let sub = gtk4::Label::new(Some("Read"));
+                    sub.set_xalign(0.0);
+                    sub.add_css_class("caption");
+                    sub.add_css_class("dim-label");
+                    text_col.append(&sub);
+                }
+                row_box.append(&text_col);
+                if is_current {
+                    let badge = gtk4::Label::new(Some("Current"));
+                    badge.add_css_class("caption");
+                    badge.add_css_class("accent");
+                    row_box.append(&badge);
+                }
+
+                let row = gtk4::ListBoxRow::builder()
+                    .activatable(true)
+                    .child(&row_box)
+                    .build();
+                list.append(&row);
+            }
+        }
+        let weak_act = Rc::downgrade(&r);
+        let pop_c = pop.clone();
+        list.connect_row_activated(move |_, row| {
+            pop_c.popdown();
+            let idx = row.index();
+            if idx < 0 {
+                return;
+            }
+            let idx = idx as usize;
+            with(&weak_act, |r| {
+                let Some(ch) = r.chapters.get(idx) else {
+                    return;
+                };
+                let start_page =
+                    crate::store::resume_page(&r.ctx.data.borrow(), &r.manga.key(), &ch.url);
+                r.load_chapter(idx, start_page);
+            });
+        });
+        let sc = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .max_content_height(400)
+            .propagate_natural_height(true)
+            .width_request(280)
+            .child(&list)
+            .build();
+        pop.set_child(Some(&sc));
+    });
+    let weak = Rc::downgrade(&reader);
+    let actions_pop_save = actions_popover.clone();
+    save_page_btn.connect_clicked(move |_| {
+        actions_pop_save.popdown();
+        with(&weak, |r| {
+            let page_idx = r.cur_page.get();
+            resolve_current_page_path(r, move |r, res| match res {
+                Ok(src_path) => {
+                    let ext = Path::new(&src_path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or("png");
+                    let default_name = format!("page-{:03}.{ext}", page_idx + 1);
+                    let dialog = gtk4::FileDialog::builder()
+                        .title("Save current page")
+                        .initial_name(&default_name)
+                        .build();
+                    let ctx = r.ctx.clone();
+                    dialog.save(
+                        Some(&r.ctx.window),
+                        gtk4::gio::Cancellable::NONE,
+                        move |choice| {
+                            let Ok(file) = choice else {
+                                return;
+                            };
+                            let Some(dest) = file.path() else {
+                                return;
+                            };
+                            match std::fs::copy(&src_path, &dest) {
+                                Ok(_) => {
+                                    let name =
+                                        dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                                    ctx.toast(&format!("Saved page to {name}"));
+                                }
+                                Err(err) => {
+                                    ctx.toast(&format!("Failed to save page: {err}"));
+                                }
+                            }
+                        },
+                    );
+                }
+                Err(err) => r.ctx.toast(&format!("Failed to get page image: {err}")),
+            });
+        });
+    });
+    let weak = Rc::downgrade(&reader);
+    let actions_pop_copy = actions_popover.clone();
+    copy_page_btn.connect_clicked(move |_| {
+        actions_pop_copy.popdown();
+        with(&weak, |r| {
+            resolve_current_page_path(r, |r, res| match res {
+                Ok(path) => match gdk::Texture::from_file(&gtk4::gio::File::for_path(&path)) {
+                    Ok(texture) => {
+                        r.ctx.window.clipboard().set_texture(&texture);
+                        r.ctx.toast("Copied page to clipboard");
+                    }
+                    Err(err) => r.ctx.toast(&format!("Failed to copy page: {err}")),
+                },
+                Err(err) => r.ctx.toast(&format!("Failed to get page image: {err}")),
+            });
+        });
+    });
+    let weak = Rc::downgrade(&reader);
     popout_btn.connect_clicked(move |_| {
         with(&weak, |r| {
             open_reader_popout(
@@ -531,13 +943,24 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
             Some(ShortcutAction::CloseReader) if !is_popout => r.ctx.back_to_details_pane(),
             Some(ShortcutAction::CloseReader) => return glib::Propagation::Proceed,
             Some(_) => return glib::Propagation::Proceed,
-            None if combo.has_no_modifiers() && !claimed => match key {
-                gdk::Key::Page_Down | gdk::Key::space => r.advance(1),
-                gdk::Key::Page_Up => r.advance(-1),
-                gdk::Key::bracketleft => r.older_chapter(),
-                gdk::Key::bracketright => r.newer_chapter(),
-                _ => return glib::Propagation::Proceed,
-            },
+            None if (combo.has_no_modifiers() || state == gdk::ModifierType::CONTROL_MASK)
+                && !claimed =>
+            {
+                match key {
+                    gdk::Key::Page_Down | gdk::Key::space if combo.has_no_modifiers() => {
+                        r.advance(1)
+                    }
+                    gdk::Key::Page_Up if combo.has_no_modifiers() => r.advance(-1),
+                    gdk::Key::bracketleft if combo.has_no_modifiers() => r.older_chapter(),
+                    gdk::Key::bracketright if combo.has_no_modifiers() => r.newer_chapter(),
+                    gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => {
+                        r.set_zoom(r.zoom.get() + ZOOM_STEP)
+                    }
+                    gdk::Key::minus | gdk::Key::KP_Subtract => r.set_zoom(r.zoom.get() - ZOOM_STEP),
+                    gdk::Key::_0 | gdk::Key::KP_0 => r.set_zoom(1.0),
+                    _ => return glib::Propagation::Proceed,
+                }
+            }
             None => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -573,9 +996,39 @@ const KEY_SCROLL: f64 = 0.9;
 const FALLBACK_PANE: (i32, i32) = (900, 720);
 /// How long the pane size must rest before the pages are re-fitted to it.
 const REFIT_DELAY: Duration = Duration::from_millis(150);
+const ZOOM_MIN: f64 = 0.5;
+const ZOOM_MAX: f64 = 3.0;
+const ZOOM_STEP: f64 = 0.25;
+const DOUBLE_CLICK_ZOOM: f64 = 1.75;
 
-fn webtoon_target((width, height): (i32, i32)) -> (i32, i32) {
-    (width.clamp(240, 1100), height)
+fn clamp_zoom(zoom: f64) -> f64 {
+    ((zoom * 100.0).round() / 100.0).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+fn scale_target((w, h): (i32, i32), zoom: f64) -> (i32, i32) {
+    let z = clamp_zoom(zoom);
+    (
+        ((f64::from(w) * z).round() as i32).max(160),
+        ((f64::from(h) * z).round() as i32).max(160),
+    )
+}
+
+fn webtoon_target((width, height): (i32, i32), side_padding_pct: u8) -> (i32, i32) {
+    if side_padding_pct == 0 {
+        return (width.clamp(240, 1100), height);
+    }
+    let pct = f64::from(side_padding_pct.min(25)) / 100.0;
+    let padded_w = (f64::from(width) * (1.0 - 2.0 * pct)).round() as i32;
+    (padded_w.clamp(200, 1100), height)
+}
+
+fn apply_reader_background(scroll: &gtk4::ScrolledWindow, bg: ReaderBackground) {
+    for cls in ["reader-bg-black", "reader-bg-gray", "reader-bg-white"] {
+        scroll.remove_css_class(cls);
+    }
+    if let Some(cls) = bg.css_class() {
+        scroll.add_css_class(cls);
+    }
 }
 
 fn with(reader: &Weak<Reader>, f: impl FnOnce(&Rc<Reader>)) {
@@ -653,6 +1106,9 @@ struct Reader {
     ch_lbl: gtk4::Label,
     page_lbl: gtk4::Label,
     dir_dd: gtk4::DropDown,
+    spread_offset_btn: gtk4::ToggleButton,
+    scrubber: gtk4::Scale,
+    syncing_scrubber: Cell<bool>,
     prev_pg_btn: gtk4::Button,
     next_pg_btn: gtk4::Button,
     scroll: gtk4::ScrolledWindow,
@@ -664,7 +1120,12 @@ struct Reader {
     detected: Cell<ReaderMode>,
     dir: Cell<ReadingDirection>,
     scale: Cell<ReaderScale>,
+    zoom: Cell<f64>,
+    zoom_reset_btn: gtk4::Button,
+    side_padding: Cell<u8>,
+    spread_offset: Cell<bool>,
     pages: RefCell<Vec<PageItem>>,
+    loaded_page_paths: Rc<RefCell<HashMap<usize, String>>>,
     /// Shown in place of a page number while there are no pages.
     status: Cell<&'static str>,
     /// Cancelled when its chapter is left; stale page lists and errors are ignored.
@@ -725,6 +1186,8 @@ impl Reader {
     fn update_dir_controls(&self) {
         self.dir_dd
             .set_visible(self.effective_mode() != ReaderMode::Webtoon);
+        self.spread_offset_btn
+            .set_visible(self.effective_mode() == ReaderMode::DoublePage);
         if self.right_to_left() {
             self.prev_pg_btn.set_label("← Next");
             self.next_pg_btn.set_label("Prev →");
@@ -732,6 +1195,43 @@ impl Reader {
             self.prev_pg_btn.set_label("← Prev");
             self.next_pg_btn.set_label("Next →");
         }
+    }
+
+    fn sync_scrubber(&self, page: usize, total: usize) {
+        self.syncing_scrubber.set(true);
+        let max = total.max(1) as f64;
+        self.scrubber.set_range(1.0, max);
+        self.scrubber
+            .set_value((page.min(total.saturating_sub(1)) + 1) as f64);
+        self.scrubber.set_inverted(self.right_to_left());
+        self.scrubber.set_sensitive(total > 1);
+        self.syncing_scrubber.set(false);
+    }
+
+    fn current_page_path(&self) -> Option<String> {
+        let idx = self.cur_page.get();
+        if let Some(path) = self.loaded_page_paths.borrow().get(&idx) {
+            return Some(path.clone());
+        }
+        if let Some(path) = self
+            .strip
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.loaded_path(idx))
+        {
+            return Some(path);
+        }
+        if let Some(path) = self
+            .pages
+            .borrow()
+            .get(idx)
+            .and_then(|p| p.image_url.strip_prefix("file://"))
+        {
+            return Some(path.to_owned());
+        }
+        let ch = self.chapters.get(self.ch_idx.get())?;
+        let paths = crate::ui::downloads::offline_page_paths(&self.manga.key(), &ch.url)?;
+        paths.get(idx).cloned()
     }
 
     fn save(&self, chapter: usize, page: usize, total: usize) {
@@ -785,6 +1285,7 @@ impl Reader {
             page + 1,
             self.auto_tag()
         ));
+        self.sync_scrubber(page, total);
         if self.pending.get().is_some_and(|(_, p, _)| p == page) {
             return;
         }
@@ -849,6 +1350,25 @@ impl Reader {
         self.refit_timer.replace(Some(timer));
     }
 
+    fn set_zoom(self: &Rc<Self>, next: f64) {
+        let z = clamp_zoom(next);
+        if (self.zoom.get() - z).abs() < 0.001 {
+            return;
+        }
+        self.zoom.set(z);
+        self.zoom_reset_btn
+            .set_label(&format!("{}%", (z * 100.0).round() as i32));
+        if let Some(strip) = self.strip.borrow().clone() {
+            let pane = self.pane_size().unwrap_or(FALLBACK_PANE);
+            strip.set_target(scale_target(
+                webtoon_target(pane, self.side_padding.get()),
+                z,
+            ));
+        } else {
+            self.render();
+        }
+    }
+
     fn refit(self: &Rc<Self>) {
         let Some(size) = self.pane_size() else {
             return;
@@ -860,7 +1380,10 @@ impl Reader {
         match strip {
             Some(strip) => {
                 self.rendered_for.set(Some(size));
-                strip.set_target(webtoon_target(size));
+                strip.set_target(scale_target(
+                    webtoon_target(size, self.side_padding.get()),
+                    self.zoom.get(),
+                ));
             }
             None if self.scale.get() != ReaderScale::Original => self.render(),
             None => {}
@@ -881,6 +1404,7 @@ impl Reader {
         let pages = self.pages.borrow().clone();
         if pages.is_empty() {
             self.page_lbl.set_text(self.status.get());
+            self.sync_scrubber(0, 0);
             return;
         }
         let total = pages.len();
@@ -898,8 +1422,10 @@ impl Reader {
         self.plugins.set_content_type(self.content_type());
         match mode {
             ReaderMode::Webtoon | ReaderMode::Auto => {
+                self.container.set_valign(gtk4::Align::Start);
                 self.page_lbl
                     .set_text(&format!("Page {} / {total} ({auto_tag})", idx + 1));
+                self.sync_scrubber(idx, total);
                 let weak = Rc::downgrade(self);
                 // Progress is saved once the strip reports, after the pages are really shown.
                 let strip = Strip::new(
@@ -910,7 +1436,10 @@ impl Reader {
                     pages,
                     Opening {
                         scale: self.scale.get(),
-                        target: webtoon_target((pane_w, pane_h)),
+                        target: scale_target(
+                            webtoon_target((pane_w, pane_h), self.side_padding.get()),
+                            self.zoom.get(),
+                        ),
                         page: idx,
                     },
                     move |page| with(&weak, |r| r.webtoon_page(page)),
@@ -919,48 +1448,60 @@ impl Reader {
                 return;
             }
             ReaderMode::SinglePage => {
-                let w = (pane_w - 16).max(320);
-                let h = (pane_h - 16).max(320);
+                self.container.set_valign(gtk4::Align::Center);
+                let target = scale_target(
+                    ((pane_w - 16).max(320), (pane_h - 16).max(320)),
+                    self.zoom.get(),
+                );
                 self.container
-                    .append(&self.paged_picture(&pages[idx], total, (w, h), &token));
+                    .append(&self.paged_picture(idx, &pages[idx], total, target, &token));
                 self.plugins.update_visible_window(&[idx]);
                 self.page_lbl
                     .set_text(&format!("Page {} / {total} ({auto_tag})", idx + 1));
+                self.sync_scrubber(idx, total);
                 self.scroll.vadjustment().set_value(0.0);
             }
             ReaderMode::DoublePage => {
-                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                self.container.set_valign(gtk4::Align::Center);
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
                 row.set_halign(gtk4::Align::Center);
                 row.set_valign(gtk4::Align::Center);
-                let half_w = ((pane_w - 32) / 2).max(240);
-                let h = (pane_h - 16).max(320);
-                let picture = |page: &PageItem| {
-                    let pic = self.paged_picture(page, total, (half_w, h), &token);
+                row.set_vexpand(true);
+                let target =
+                    scale_target(((pane_w / 2).max(240), pane_h.max(320)), self.zoom.get());
+                let picture = |page_index: usize, page: &PageItem| {
+                    let pic = self.paged_picture(page_index, page, total, target, &token);
                     pic.set_valign(gtk4::Align::Center);
                     pic
                 };
-                if idx + 1 < total {
-                    let (left, right) = if self.dir.get() == ReadingDirection::RightToLeft {
-                        (&pages[idx + 1], &pages[idx])
-                    } else {
-                        (&pages[idx], &pages[idx + 1])
-                    };
-                    row.append(&picture(left));
-                    row.append(&picture(right));
-                    self.plugins.update_visible_window(&[idx, idx + 1]);
+                let (first, second) = spread_pages(idx, total, self.spread_offset.get());
+                self.cur_page.set(first);
+                if let Some(second) = second {
+                    let ((left_idx, left), (right_idx, right)) =
+                        if self.dir.get() == ReadingDirection::RightToLeft {
+                            ((second, &pages[second]), (first, &pages[first]))
+                        } else {
+                            ((first, &pages[first]), (second, &pages[second]))
+                        };
+                    row.append(&picture(left_idx, left));
+                    row.append(&picture(right_idx, right));
+                    self.plugins.update_visible_window(&[first, second]);
                     self.page_lbl.set_text(&format!(
                         "Pages {}–{} / {total} ({auto_tag})",
-                        idx + 1,
-                        idx + 2,
+                        first + 1,
+                        second + 1,
                     ));
                 } else {
-                    row.append(&picture(&pages[idx]));
-                    self.plugins.update_visible_window(&[idx]);
+                    row.append(&picture(first, &pages[first]));
+                    self.plugins.update_visible_window(&[first]);
                     self.page_lbl
-                        .set_text(&format!("Page {} / {total} ({auto_tag})", idx + 1));
+                        .set_text(&format!("Page {} / {total} ({auto_tag})", first + 1));
                 }
+                self.sync_scrubber(first, total);
                 self.container.append(&row);
                 self.scroll.vadjustment().set_value(0.0);
+                self.save(self.ch_idx.get(), first, total);
+                return;
             }
         }
         self.save(self.ch_idx.get(), idx, total);
@@ -969,28 +1510,28 @@ impl Reader {
     /// A paged-mode picture wrapped with a plugin overlay canvas that fills in once decoded.
     fn paged_picture(
         &self,
+        page_index: usize,
         page: &PageItem,
         total_pages: usize,
         target: (i32, i32),
         token: &CancelToken,
     ) -> gtk4::Widget {
         let scale = self.scale.get();
+        let zoom = self.zoom.get();
+        let zoomed = zoom > 1.01;
         let pic = gtk4::Picture::new();
         let is_original = scale == ReaderScale::Original;
-        pic.set_can_shrink(!is_original);
+        pic.set_can_shrink(!is_original && !zoomed);
         pic.set_hexpand(false);
+        pic.set_vexpand(false);
         pic.set_halign(gtk4::Align::Center);
+        pic.set_valign(gtk4::Align::Center);
         pic.set_content_fit(if is_original {
             gtk4::ContentFit::ScaleDown
         } else {
             gtk4::ContentFit::Contain
         });
-        if scale == ReaderScale::FitPage {
-            pic.set_vexpand(true);
-            pic.set_hexpand(true);
-        }
 
-        let page_index = page.index.max(0) as usize;
         let canvas = gtk4::DrawingArea::new();
         canvas.set_hexpand(true);
         canvas.set_vexpand(true);
@@ -1009,15 +1550,34 @@ impl Reader {
 
         let overlay = gtk4::Overlay::new();
         overlay.set_halign(gtk4::Align::Center);
+        overlay.set_valign(gtk4::Align::Center);
         overlay.set_child(Some(&pic));
         overlay.add_overlay(&canvas);
+
+        // Clamp natural width/height to the computed display size so high-res textures do not
+        // inflate the parent box's natural size and shift centered spreads off-center.
+        let h_clamp = adw::Clamp::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .child(&overlay)
+            .build();
+        let v_clamp = adw::Clamp::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .child(&h_clamp)
+            .build();
 
         let source = self.page_source();
         let page_c = page.clone();
         let image_url = page.image_url.clone();
         let pic_weak = pic.downgrade();
+        let h_clamp_weak = h_clamp.downgrade();
+        let v_clamp_weak = v_clamp.downgrade();
         let canvas_weak = canvas.downgrade();
         let plugins_done = Rc::downgrade(&self.plugins);
+        let loaded_paths = Rc::clone(&self.loaded_page_paths);
         spawn_image_job(
             token,
             move |token| {
@@ -1030,14 +1590,31 @@ impl Reader {
                 if let Ok((raw_path, img)) = res
                     && let Some(p) = pic_weak.upgrade()
                 {
+                    loaded_paths
+                        .borrow_mut()
+                        .insert(page_index, raw_path.clone());
                     let (img_w, img_h) = (img.width.unsigned_abs(), img.height.unsigned_abs());
                     if img.width > 0 && img.height > 0 {
-                        let (w, h) = if scale == ReaderScale::FitPage {
-                            target
+                        let (w, h) = if scale == ReaderScale::Original {
+                            if (zoom - 1.0).abs() < 0.001 {
+                                display_size(scale, target, (img_w, img_h))
+                            } else {
+                                scale_target((img.width, img.height), zoom)
+                            }
+                        } else if scale == ReaderScale::FitPage {
+                            fit_page_size(target, (img_w, img_h))
                         } else {
                             display_size(scale, target, (img_w, img_h))
                         };
                         p.set_size_request(w, h);
+                        if let Some(hc) = h_clamp_weak.upgrade() {
+                            hc.set_maximum_size(w);
+                            hc.set_tightening_threshold(w);
+                        }
+                        if let Some(vc) = v_clamp_weak.upgrade() {
+                            vc.set_maximum_size(h);
+                            vc.set_tightening_threshold(h);
+                        }
                     }
                     apply_decoded_image(&p, img);
                     if let Some(plugins) = plugins_done.upgrade()
@@ -1055,7 +1632,7 @@ impl Reader {
                 }
             },
         );
-        overlay.upcast()
+        v_clamp.upcast()
     }
 
     fn step_page(self: &Rc<Self>, dir: isize) {
@@ -1068,13 +1645,21 @@ impl Reader {
         if len == 0 {
             return;
         }
-        let step = if self.effective_mode() == ReaderMode::DoublePage {
-            2
-        } else {
-            1
-        };
-        let next =
-            (self.cur_page.get() as isize + dir * step).clamp(0, (len - 1) as isize) as usize;
+        if self.effective_mode() == ReaderMode::DoublePage {
+            match step_spread_page(self.cur_page.get(), len, self.spread_offset.get(), dir) {
+                Some(next) => {
+                    let prev = self.cur_page.replace(next);
+                    if prev != next {
+                        self.plugins.on_page_changed(next, len);
+                    }
+                    self.render();
+                }
+                None if dir > 0 => self.newer_chapter(),
+                None => self.older_chapter(),
+            }
+            return;
+        }
+        let next = (self.cur_page.get() as isize + dir).clamp(0, (len - 1) as isize) as usize;
         let prev = self.cur_page.replace(next);
         if prev != next {
             self.plugins.on_page_changed(next, len);
@@ -1116,6 +1701,7 @@ impl Reader {
         self.cur_page.set(start_page);
         self.ch_lbl.set_text(&ch.name);
         self.pages.borrow_mut().clear();
+        self.loaded_page_paths.borrow_mut().clear();
         self.status.set(LOADING_PAGES);
         self.render();
 
@@ -1132,6 +1718,7 @@ impl Reader {
                 })
                 .collect();
             self.status.set(NO_PAGES);
+            self.plugins.set_page_source(self.page_source());
             self.plugins
                 .on_chapter_loaded(&ch, &pages, self.content_type(), token.clone());
             self.pages.replace(pages);
@@ -1211,6 +1798,7 @@ impl Reader {
                         }
                         r.status.set(NO_PAGES);
                         if let Some(ch) = r.chapters.get(new_idx) {
+                            r.plugins.set_page_source(r.page_source());
                             r.plugins.on_chapter_loaded(
                                 ch,
                                 &pages,
@@ -1342,4 +1930,197 @@ fn fnv1a_hash(s: &str) -> u64 {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
+}
+
+fn resolve_current_page_path(
+    reader: &Rc<Reader>,
+    on_done: impl FnOnce(&Rc<Reader>, anyhow::Result<String>) + 'static,
+) {
+    if let Some(path) = reader.current_page_path() {
+        on_done(reader, Ok(path));
+        return;
+    }
+    let idx = reader.cur_page.get();
+    let Some(page) = reader.pages.borrow().get(idx).cloned() else {
+        on_done(reader, Err(anyhow::anyhow!("no current page")));
+        return;
+    };
+    let source = reader.page_source();
+    let weak = Rc::downgrade(reader);
+    spawn_bg(
+        move || source.local_path(&page, &CancelToken::new()),
+        move |res| {
+            with(&weak, |r| {
+                if let Ok(ref path) = res {
+                    r.loaded_page_paths.borrow_mut().insert(idx, path.clone());
+                }
+                on_done(r, res);
+            });
+        },
+    );
+}
+
+/// Returns the page index pair `(first, second)` for a double-page spread.
+/// When `offset` is `false`, pages pair as `(0, 1)`, `(2, 3)`, `(4, 5)`…
+/// When `offset` is `true`, page `0` stands alone as `(0, None)` and subsequent pages pair
+/// as `(1, 2)`, `(3, 4)`, `(5, 6)`….
+pub(crate) fn spread_pages(cur_page: usize, total: usize, offset: bool) -> (usize, Option<usize>) {
+    if total == 0 {
+        return (0, None);
+    }
+    let clamped = cur_page.min(total - 1);
+    if offset {
+        if clamped == 0 {
+            return (0, None);
+        }
+        let first = if clamped % 2 == 1 {
+            clamped
+        } else {
+            clamped - 1
+        };
+        let second = (first + 1 < total).then_some(first + 1);
+        (first, second)
+    } else {
+        let first = clamped - (clamped % 2);
+        let second = (first + 1 < total).then_some(first + 1);
+        (first, second)
+    }
+}
+
+/// Computes the next starting page when stepping a double-page spread by `delta` (`> 0` forward,
+/// `< 0` backward). Returns `None` when already at the start or end spread.
+pub(crate) fn step_spread_page(
+    cur_page: usize,
+    total: usize,
+    offset: bool,
+    delta: isize,
+) -> Option<usize> {
+    if total == 0 || delta == 0 {
+        return None;
+    }
+    let (first, second) = spread_pages(cur_page, total, offset);
+    if delta > 0 {
+        let next = second.map_or(first + 1, |s| s + 1);
+        (next < total).then_some(next)
+    } else if first == 0 {
+        None
+    } else if offset && first == 1 {
+        Some(0)
+    } else {
+        Some(first.saturating_sub(2))
+    }
+}
+
+/// Exact aspect-preserving size that fits `source` inside `target` without letterboxing.
+fn fit_page_size(target: (i32, i32), source: (u32, u32)) -> (i32, i32) {
+    let tw = f64::from(target.0.max(1));
+    let th = f64::from(target.1.max(1));
+    let sw = f64::from(source.0.max(1));
+    let sh = f64::from(source.1.max(1));
+    let scale = (tw / sw).min(th / sh);
+    (
+        ((sw * scale).round() as i32).max(1),
+        ((sh * scale).round() as i32).max(1),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AppPrefs;
+
+    #[test]
+    fn default_plugin_overlay_borders_is_off() {
+        assert!(!AppPrefs::default().show_plugin_overlay_borders);
+    }
+
+    #[test]
+    fn spread_pages_without_offset() {
+        assert_eq!(spread_pages(0, 0, false), (0, None));
+        assert_eq!(spread_pages(0, 1, false), (0, None));
+        assert_eq!(spread_pages(0, 2, false), (0, Some(1)));
+        assert_eq!(spread_pages(1, 2, false), (0, Some(1)));
+        assert_eq!(spread_pages(0, 5, false), (0, Some(1)));
+        assert_eq!(spread_pages(2, 5, false), (2, Some(3)));
+        assert_eq!(spread_pages(3, 5, false), (2, Some(3)));
+        assert_eq!(spread_pages(4, 5, false), (4, None));
+        assert_eq!(spread_pages(9, 5, false), (4, None));
+    }
+
+    #[test]
+    fn spread_pages_with_offset() {
+        assert_eq!(spread_pages(0, 0, true), (0, None));
+        assert_eq!(spread_pages(0, 1, true), (0, None));
+        assert_eq!(spread_pages(0, 2, true), (0, None));
+        assert_eq!(spread_pages(1, 2, true), (1, None));
+        assert_eq!(spread_pages(0, 5, true), (0, None));
+        assert_eq!(spread_pages(1, 5, true), (1, Some(2)));
+        assert_eq!(spread_pages(2, 5, true), (1, Some(2)));
+        assert_eq!(spread_pages(3, 5, true), (3, Some(4)));
+        assert_eq!(spread_pages(4, 5, true), (3, Some(4)));
+        assert_eq!(spread_pages(5, 6, true), (5, None));
+        assert_eq!(spread_pages(9, 6, true), (5, None));
+    }
+
+    #[test]
+    fn step_spread_page_without_offset() {
+        assert_eq!(step_spread_page(0, 0, false, 1), None);
+        assert_eq!(step_spread_page(0, 0, false, -1), None);
+        assert_eq!(step_spread_page(0, 1, false, 1), None);
+        assert_eq!(step_spread_page(0, 1, false, -1), None);
+        assert_eq!(step_spread_page(0, 2, false, 1), None);
+        assert_eq!(step_spread_page(0, 2, false, -1), None);
+        assert_eq!(step_spread_page(0, 5, false, 1), Some(2));
+        assert_eq!(step_spread_page(1, 5, false, 1), Some(2));
+        assert_eq!(step_spread_page(0, 5, false, -1), None);
+        assert_eq!(step_spread_page(2, 5, false, 1), Some(4));
+        assert_eq!(step_spread_page(2, 5, false, -1), Some(0));
+        assert_eq!(step_spread_page(4, 5, false, 1), None);
+        assert_eq!(step_spread_page(4, 5, false, -1), Some(2));
+    }
+
+    #[test]
+    fn step_spread_page_with_offset() {
+        assert_eq!(step_spread_page(0, 0, true, 1), None);
+        assert_eq!(step_spread_page(0, 0, true, -1), None);
+        assert_eq!(step_spread_page(0, 1, true, 1), None);
+        assert_eq!(step_spread_page(0, 1, true, -1), None);
+        assert_eq!(step_spread_page(0, 2, true, 1), Some(1));
+        assert_eq!(step_spread_page(1, 2, true, 1), None);
+        assert_eq!(step_spread_page(1, 2, true, -1), Some(0));
+        assert_eq!(step_spread_page(0, 5, true, 1), Some(1));
+        assert_eq!(step_spread_page(0, 5, true, -1), None);
+        assert_eq!(step_spread_page(1, 5, true, 1), Some(3));
+        assert_eq!(step_spread_page(2, 5, true, -1), Some(0));
+        assert_eq!(step_spread_page(3, 5, true, 1), None);
+        assert_eq!(step_spread_page(3, 5, true, -1), Some(1));
+        assert_eq!(step_spread_page(3, 6, true, 1), Some(5));
+        assert_eq!(step_spread_page(5, 6, true, 1), None);
+        assert_eq!(step_spread_page(5, 6, true, -1), Some(3));
+    }
+
+    #[test]
+    fn zoom_and_padding_helpers() {
+        assert_eq!(clamp_zoom(0.1), ZOOM_MIN);
+        assert_eq!(clamp_zoom(5.0), ZOOM_MAX);
+        assert_eq!(clamp_zoom(1.337), 1.34);
+
+        assert_eq!(scale_target((800, 600), 1.0), (800, 600));
+        assert_eq!(scale_target((800, 600), 1.5), (1200, 900));
+        assert_eq!(scale_target((200, 100), 0.5), (160, 160));
+
+        assert_eq!(webtoon_target((1000, 720), 0), (1000, 720));
+        assert_eq!(webtoon_target((1400, 720), 0), (1100, 720));
+        assert_eq!(webtoon_target((200, 720), 0), (240, 720));
+
+        assert_eq!(webtoon_target((1000, 720), 10), (800, 720));
+        assert_eq!(webtoon_target((1000, 720), 25), (500, 720));
+        assert_eq!(webtoon_target((300, 720), 25), (200, 720));
+        assert_eq!(webtoon_target((2600, 720), 10), (1100, 720));
+
+        // Portrait page inside half of an ultrawide viewport fits by height with no horizontal gap.
+        assert_eq!(fit_page_size((1720, 1300), (1000, 1400)), (929, 1300));
+        // Landscape page fits by width.
+        assert_eq!(fit_page_size((800, 1200), (1600, 800)), (800, 400));
+    }
 }

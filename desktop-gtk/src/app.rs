@@ -795,19 +795,45 @@ pub fn decode_cover_thumbnail(path: &str, width: i32, height: i32) -> anyhow::Re
     })
 }
 
-/// Loads a manga cover asynchronously via the sidecar and applies it to `picture`.
+/// Loads a manga cover asynchronously (preferring a local custom cover) and applies it to `picture`.
 pub fn load_cover_async(ctx: &AppCtx, manga: &MangaItem, picture: &gtk4::Picture) {
+    let key = manga.key();
+    let custom_path = ctx
+        .data
+        .borrow()
+        .custom_covers
+        .get(&key)
+        .cloned()
+        .filter(|p| std::path::Path::new(p).is_file());
+    let pic_weak = picture.downgrade();
+    // Above the narrowest column, so covers stay sharp as columns widen.
+    let width = COVER_WIDTH * 3 / 2 * picture.scale_factor();
+
+    if let Some(path) = custom_path {
+        let token = CancelToken::new();
+        cancel_on_destroy(picture, &token);
+        spawn_image_job(
+            &token,
+            move |_token| decode_cover_thumbnail(&path, width, cover_height(width)),
+            move |res| {
+                if let Ok(img) = res
+                    && let Some(pic) = pic_weak.upgrade()
+                {
+                    apply_decoded_image(&pic, img);
+                }
+            },
+        );
+        return;
+    }
+
     let Some(url) = manga.thumbnail_url.clone().filter(|u| !u.is_empty()) else {
         return;
     };
     let pkg = manga.package_name.clone();
     let src_id = manga.source_id.clone();
     // The URL is part of the key so that a changed cover is fetched again.
-    let cache_key = format!("cover_{}_{}", manga.key(), stable_hash(&url));
+    let cache_key = format!("cover_{}_{}", key, stable_hash(&url));
     let sidecar = ctx.sidecar_client();
-    let pic_weak = picture.downgrade();
-    // Above the narrowest column, so covers stay sharp as columns widen.
-    let width = COVER_WIDTH * 3 / 2 * picture.scale_factor();
 
     let token = CancelToken::new();
     cancel_on_destroy(picture, &token);
@@ -866,13 +892,76 @@ pub enum SourceLine {
     Hidden,
 }
 
-/// Builds a manga cover card used in Library, Browse, and Global Search.
-pub fn build_manga_card(ctx: &AppCtx, manga: &MangaItem, source_line: SourceLine) -> gtk4::Button {
+/// Display options for a manga card in the Library grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LibraryCardOptions {
+    pub unread_count: usize,
+    pub downloaded_count: usize,
+    pub select_mode: bool,
+    pub selected: bool,
+}
+
+/// Shared card body construction for Library, Browse, and Global Search.
+fn build_card_shell(
+    manga: &MangaItem,
+    source_line: SourceLine,
+    overlay_opts: Option<LibraryCardOptions>,
+) -> (gtk4::Button, gtk4::Picture) {
     let card_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
 
     let (frame, picture) = cover_frame();
     picture.set_alternative_text(Some(&manga.title));
-    card_box.append(&frame);
+
+    if let Some(opts) = overlay_opts {
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&frame));
+
+        if opts.unread_count > 0 || opts.downloaded_count > 0 {
+            let badges = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            badges.add_css_class("cover-badges");
+            badges.set_overflow(gtk4::Overflow::Hidden);
+            badges.set_margin_start(5);
+            badges.set_margin_top(5);
+            badges.set_halign(gtk4::Align::Start);
+            badges.set_valign(gtk4::Align::Start);
+            badges.set_can_target(false);
+
+            if opts.unread_count > 0 {
+                let lbl = gtk4::Label::new(Some(&opts.unread_count.to_string()));
+                lbl.add_css_class("cover-badge");
+                lbl.add_css_class("cover-badge-unread");
+                lbl.set_tooltip_text(Some("Unread chapters"));
+                badges.append(&lbl);
+            }
+            if opts.downloaded_count > 0 {
+                let lbl = gtk4::Label::new(Some(&opts.downloaded_count.to_string()));
+                lbl.add_css_class("cover-badge");
+                lbl.add_css_class("cover-badge-downloaded");
+                lbl.set_tooltip_text(Some("Downloaded chapters"));
+                badges.append(&lbl);
+            }
+            overlay.add_overlay(&badges);
+        }
+
+        if opts.select_mode {
+            let check_text = if opts.selected { "✓" } else { " " };
+            let check = gtk4::Label::new(Some(check_text));
+            check.add_css_class("cover-select-badge");
+            if opts.selected {
+                check.add_css_class("selected");
+            }
+            check.set_halign(gtk4::Align::End);
+            check.set_valign(gtk4::Align::Start);
+            check.set_margin_end(6);
+            check.set_margin_top(6);
+            check.set_can_target(false);
+            overlay.add_overlay(&check);
+        }
+
+        card_box.append(&overlay);
+    } else {
+        card_box.append(&frame);
+    }
 
     // An invisible two-line label reserves the title's height, so every card is as tall.
     let sizer = gtk4::Label::new(Some("A\nA"));
@@ -902,9 +991,52 @@ pub fn build_manga_card(ctx: &AppCtx, manga: &MangaItem, source_line: SourceLine
         .tooltip_text(&manga.title)
         .build();
 
+    if overlay_opts.is_some_and(|o| o.selected) {
+        btn.add_css_class("manga-card-selected");
+    }
+
+    (btn, picture)
+}
+
+/// Builds a manga cover card used in Browse and Global Search.
+pub fn build_manga_card(ctx: &AppCtx, manga: &MangaItem, source_line: SourceLine) -> gtk4::Button {
+    let (btn, picture) = build_card_shell(manga, source_line, None);
     let ctx_c = ctx.clone();
     let manga_c = manga.clone();
     btn.connect_clicked(move |_| ctx_c.open_details(manga_c.clone()));
+
+    load_cover_async(ctx, manga, &picture);
+    btn
+}
+
+/// Builds a Library cover card with unread/downloaded badges and optional multi-select overlay.
+///
+/// The `bool` passed to `on_activate` is `true` when Ctrl was held on click.
+pub fn build_library_manga_card(
+    ctx: &AppCtx,
+    manga: &MangaItem,
+    opts: LibraryCardOptions,
+    on_activate: Rc<dyn Fn(bool)>,
+) -> gtk4::Button {
+    let (btn, picture) = build_card_shell(manga, SourceLine::Shown, Some(opts));
+
+    let ctrl_held = Rc::new(Cell::new(false));
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let ctrl_pressed = Rc::clone(&ctrl_held);
+    gesture.connect_pressed(move |gesture, _, _, _| {
+        let is_ctrl = gesture
+            .current_event_state()
+            .contains(gtk4::gdk::ModifierType::CONTROL_MASK);
+        ctrl_pressed.set(is_ctrl);
+    });
+    btn.add_controller(gesture);
+
+    let ctrl_click = Rc::clone(&ctrl_held);
+    btn.connect_clicked(move |_| {
+        let is_ctrl = ctrl_click.replace(false);
+        on_activate(is_ctrl);
+    });
 
     load_cover_async(ctx, manga, &picture);
     btn

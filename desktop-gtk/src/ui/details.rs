@@ -1,20 +1,28 @@
 //! Inline right-pane manga details with library toggle, categories, and chapter list.
 
 use crate::app::{AppCtx, ReaderTarget, load_cover_async, spawn_bg};
-use crate::model::{ChapterItem, DownloadStatus, MangaItem, ReadingProgress};
+use crate::model::{
+    ChapterItem, DownloadStatus, MangaItem, MangaReaderOverrides, ReaderMode, ReaderScale,
+    ReadingDirection, ReadingProgress,
+};
 use crate::sidecar::MangaRef;
 use crate::store::{
-    now_ms, remove_library_manga, resume_page, save_progress, upsert_library_manga,
+    effective_reader_prefs, install_custom_cover, is_chapter_bookmarked, mark_chapters_read,
+    now_ms, remove_custom_cover, remove_library_manga, resume_page, save_progress,
+    set_reader_overrides, toggle_chapter_bookmark, update_chapter_stats, upsert_library_manga,
 };
 use crate::ui::browser_session;
 use crate::ui::cover_grid::cover_frame;
-use crate::ui::downloads::{chapter_download_status, enqueue_chapters};
+use crate::ui::downloads::{
+    chapter_download_status, download_key, enqueue_chapters, remove_download,
+};
 use crate::ui::wrap_row;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
@@ -97,19 +105,25 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     meta.append(&author_lbl);
 
     let lib_btn = gtk4::Button::new();
+    let migrate_btn = gtk4::Button::builder()
+        .label("Migrate")
+        .tooltip_text("Move this library entry to another source")
+        .build();
     let update_lib_btn = {
         let ctx_c = ctx.clone();
         let lib_btn_c = lib_btn.clone();
+        let migrate_btn_c = migrate_btn.clone();
         let m_rc = Rc::clone(&current_manga);
         Rc::new(move || {
             let m = m_rc.borrow();
-            if ctx_c
+            let in_library = ctx_c
                 .data
                 .borrow()
                 .library
                 .iter()
-                .any(|x| x.key() == m.key())
-            {
+                .any(|x| x.key() == m.key());
+            migrate_btn_c.set_visible(in_library);
+            if in_library {
                 lib_btn_c.set_label("In Library");
                 lib_btn_c.remove_css_class("suggested-action");
             } else {
@@ -131,10 +145,49 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         .sensitive(false)
         .build();
 
+    let reader_settings_btn = gtk4::Button::builder()
+        .label("Reader Settings")
+        .tooltip_text("Per-manga reading mode, direction, and image scaling")
+        .build();
+
+    let cover_menu_btn = gtk4::MenuButton::builder()
+        .label("Cover")
+        .tooltip_text("Change or reset custom cover")
+        .build();
+    let cover_popover = gtk4::Popover::new();
+    let cover_pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    cover_pop_box.set_margin_start(6);
+    cover_pop_box.set_margin_end(6);
+    cover_pop_box.set_margin_top(6);
+    cover_pop_box.set_margin_bottom(6);
+    let change_cover_btn = gtk4::Button::builder()
+        .label("Change Cover…")
+        .css_classes(["flat"])
+        .halign(gtk4::Align::Fill)
+        .build();
+    let reset_cover_btn = gtk4::Button::builder()
+        .label("Reset Cover")
+        .css_classes(["flat"])
+        .halign(gtk4::Align::Fill)
+        .sensitive(
+            ctx.data
+                .borrow()
+                .custom_covers
+                .contains_key(&current_manga.borrow().key()),
+        )
+        .build();
+    cover_pop_box.append(&change_cover_btn);
+    cover_pop_box.append(&reset_cover_btn);
+    cover_popover.set_child(Some(&cover_pop_box));
+    cover_menu_btn.set_popover(Some(&cover_popover));
+
     let actions = wrap_row(&[
         lib_btn.upcast_ref(),
         cat_btn.upcast_ref(),
         read_btn.upcast_ref(),
+        reader_settings_btn.upcast_ref(),
+        migrate_btn.upcast_ref(),
+        cover_menu_btn.upcast_ref(),
     ]);
     actions.set_margin_top(6);
     meta.append(&actions);
@@ -167,16 +220,94 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     ch_title.set_hexpand(true);
     ch_header.append(&ch_title);
 
+    let filter_btn = gtk4::MenuButton::builder()
+        .label("Filter")
+        .tooltip_text("Filter chapters")
+        .build();
+    let filter_pop = gtk4::Popover::new();
+    let filter_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    filter_box.set_margin_start(10);
+    filter_box.set_margin_end(10);
+    filter_box.set_margin_top(10);
+    filter_box.set_margin_bottom(10);
+    let filter_unread_cb = gtk4::CheckButton::with_label("Unread");
+    let filter_downloaded_cb = gtk4::CheckButton::with_label("Downloaded");
+    let filter_bookmarked_cb = gtk4::CheckButton::with_label("Bookmarked");
+    let scanlator_lbl = gtk4::Label::new(Some("Scanlator"));
+    scanlator_lbl.set_xalign(0.0);
+    scanlator_lbl.add_css_class("dim-label");
+    scanlator_lbl.add_css_class("caption");
+    let scanlator_dd = gtk4::DropDown::new(
+        Some(gtk4::StringList::new(&["All scanlators"])),
+        gtk4::Expression::NONE,
+    );
+    let clear_filters_btn = gtk4::Button::builder()
+        .label("Clear filters")
+        .css_classes(["flat"])
+        .halign(gtk4::Align::Start)
+        .build();
+    filter_box.append(&filter_unread_cb);
+    filter_box.append(&filter_downloaded_cb);
+    filter_box.append(&filter_bookmarked_cb);
+    filter_box.append(&scanlator_lbl);
+    filter_box.append(&scanlator_dd);
+    filter_box.append(&clear_filters_btn);
+    filter_pop.set_child(Some(&filter_box));
+    filter_btn.set_popover(Some(&filter_pop));
+
+    let select_toggle_btn = gtk4::ToggleButton::with_label("Select");
+    select_toggle_btn.set_tooltip_text(Some("Select multiple chapters for bulk actions"));
+
     let dl_unread_btn = gtk4::Button::builder()
         .label("Download unread")
         .tooltip_text("Queue all unread chapters for offline reading")
         .build();
 
     let reverse_btn = gtk4::ToggleButton::with_label("Reverse order");
-    let ch_actions = wrap_row(&[dl_unread_btn.upcast_ref(), reverse_btn.upcast_ref()]);
+    let ch_actions = wrap_row(&[
+        filter_btn.upcast_ref(),
+        select_toggle_btn.upcast_ref(),
+        dl_unread_btn.upcast_ref(),
+        reverse_btn.upcast_ref(),
+    ]);
     ch_actions.set_halign(gtk4::Align::End);
     ch_header.append(&ch_actions);
     content.append(&ch_header);
+
+    // Chapter bulk action bar (revealed when multi-select mode is active).
+    let ch_bulk_revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideDown)
+        .reveal_child(false)
+        .build();
+    let ch_bulk_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    ch_bulk_bar.add_css_class("library-bulk-bar");
+    ch_bulk_bar.set_valign(gtk4::Align::Center);
+    let ch_bulk_count_lbl = gtk4::Label::new(Some("0 selected"));
+    ch_bulk_count_lbl.add_css_class("heading");
+    ch_bulk_count_lbl.set_xalign(0.0);
+    ch_bulk_count_lbl.set_hexpand(true);
+    ch_bulk_bar.append(&ch_bulk_count_lbl);
+    let bulk_select_all_btn = gtk4::Button::with_label("Select All");
+    let bulk_mark_read_btn = gtk4::Button::with_label("Mark Read");
+    let bulk_mark_unread_btn = gtk4::Button::with_label("Mark Unread");
+    let bulk_download_btn = gtk4::Button::with_label("Download");
+    let bulk_delete_dl_btn = gtk4::Button::with_label("Delete Downloads");
+    let bulk_done_btn = gtk4::Button::builder()
+        .label("Done")
+        .css_classes(["suggested-action"])
+        .build();
+    let ch_bulk_actions = wrap_row(&[
+        bulk_select_all_btn.upcast_ref(),
+        bulk_mark_read_btn.upcast_ref(),
+        bulk_mark_unread_btn.upcast_ref(),
+        bulk_download_btn.upcast_ref(),
+        bulk_delete_dl_btn.upcast_ref(),
+        bulk_done_btn.upcast_ref(),
+    ]);
+    ch_bulk_actions.set_halign(gtk4::Align::End);
+    ch_bulk_bar.append(&ch_bulk_actions);
+    ch_bulk_revealer.set_child(Some(&ch_bulk_bar));
+    content.append(&ch_bulk_revealer);
 
     let ch_spinner = gtk4::Spinner::new();
     ch_spinner.start();
@@ -333,16 +464,156 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         });
     }
 
+    // Per-manga reader settings dialog
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        reader_settings_btn.connect_clicked(move |_| {
+            let key = m_rc.borrow().key();
+            open_reader_settings_dialog(&ctx_c, &key);
+        });
+    }
+
+    // Custom cover picker / reset
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let cover_c = cover.clone();
+        let pop_c = cover_popover.clone();
+        let reset_c = reset_cover_btn.clone();
+        change_cover_btn.connect_clicked(move |_| {
+            pop_c.popdown();
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Images (PNG, JPEG, WebP)"));
+            filter.add_pattern("*.png");
+            filter.add_pattern("*.jpg");
+            filter.add_pattern("*.jpeg");
+            filter.add_pattern("*.webp");
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk4::FileDialog::builder()
+                .title("Choose Custom Cover")
+                .filters(&filters)
+                .default_filter(&filter)
+                .modal(true)
+                .build();
+            let ctx_d = ctx_c.clone();
+            let m_d = m_rc.borrow().clone();
+            let cover_d = cover_c.clone();
+            let reset_d = reset_c.clone();
+            let parent_win = ctx_c.window.clone();
+            dialog.open(
+                Some(&parent_win),
+                gtk4::gio::Cancellable::NONE,
+                move |res| {
+                    let Ok(file) = res else {
+                        return;
+                    };
+                    let Some(path) = file.path() else {
+                        return;
+                    };
+                    let key = m_d.key();
+                    let installed = {
+                        let mut data = ctx_d.data.borrow_mut();
+                        install_custom_cover(ctx_d.store.home_dir(), &mut data, &key, &path)
+                    };
+                    match installed {
+                        Ok(_) => {
+                            ctx_d.persist();
+                            load_cover_async(&ctx_d, &m_d, &cover_d);
+                            ctx_d.refresh_library();
+                            reset_d.set_sensitive(true);
+                            ctx_d.toast("Cover updated");
+                        }
+                        Err(err) => {
+                            ctx_d.toast(&format!("Failed to set cover: {err}"));
+                        }
+                    }
+                },
+            );
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let cover_c = cover.clone();
+        let pop_c = cover_popover.clone();
+        let reset_c = reset_cover_btn.clone();
+        reset_cover_btn.connect_clicked(move |_| {
+            pop_c.popdown();
+            let m = m_rc.borrow().clone();
+            remove_custom_cover(&mut ctx_c.data.borrow_mut(), &m.key());
+            ctx_c.persist();
+            load_cover_async(&ctx_c, &m, &cover_c);
+            ctx_c.refresh_library();
+            reset_c.set_sensitive(false);
+            ctx_c.toast("Cover reset");
+        });
+    }
+
     // Chapters state + rendering
     let chapters_rc: Rc<RefCell<Vec<ChapterItem>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let chs_rc = Rc::clone(&chapters_rc);
+        migrate_btn.connect_clicked(move |_| {
+            crate::ui::migrate::open_migrate_dialog(
+                &ctx_c,
+                m_rc.borrow().clone(),
+                chs_rc.borrow().clone(),
+            );
+        });
+    }
     let reversed_rc = Rc::new(Cell::new(false));
+    let filter_rc: Rc<RefCell<ChapterFilter>> = Rc::new(RefCell::new(ChapterFilter::default()));
+    let updating_scanlator = Rc::new(Cell::new(false));
+    let updating_filters = Rc::new(Cell::new(false));
+    let select_mode_rc = Rc::new(Cell::new(false));
+    let selected_urls_rc: Rc<RefCell<BTreeSet<String>>> = Rc::new(RefCell::new(BTreeSet::new()));
+    let visible_urls_rc: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let render_slot: crate::app::RefreshSlot = Rc::new(RefCell::new(None));
+
+    let update_bulk_bar = {
+        let ch_bulk_count_lbl = ch_bulk_count_lbl.clone();
+        let bulk_select_all_btn = bulk_select_all_btn.clone();
+        let selected_urls_rc = Rc::clone(&selected_urls_rc);
+        let visible_urls_rc = Rc::clone(&visible_urls_rc);
+        let bulk_mark_read_btn = bulk_mark_read_btn.clone();
+        let bulk_mark_unread_btn = bulk_mark_unread_btn.clone();
+        let bulk_download_btn = bulk_download_btn.clone();
+        let bulk_delete_dl_btn = bulk_delete_dl_btn.clone();
+        Rc::new(move || {
+            let sel = selected_urls_rc.borrow();
+            let vis = visible_urls_rc.borrow();
+            let count = sel.len();
+            ch_bulk_count_lbl.set_text(&format!("{count} selected"));
+            let has_sel = count > 0;
+            bulk_mark_read_btn.set_sensitive(has_sel);
+            bulk_mark_unread_btn.set_sensitive(has_sel);
+            bulk_download_btn.set_sensitive(has_sel);
+            bulk_delete_dl_btn.set_sensitive(has_sel);
+            let all_visible_selected = !vis.is_empty() && vis.iter().all(|u| sel.contains(u));
+            bulk_select_all_btn.set_label(if all_visible_selected {
+                "Deselect All"
+            } else {
+                "Select All"
+            });
+        })
+    };
+
     let render_chapters: Rc<dyn Fn()> = {
         let ch_list = ch_list.clone();
         let ch_title = ch_title.clone();
+        let filter_btn = filter_btn.clone();
         let read_btn = read_btn.clone();
         let chapters_rc = Rc::clone(&chapters_rc);
         let reversed_rc = Rc::clone(&reversed_rc);
+        let filter_rc = Rc::clone(&filter_rc);
+        let select_mode_rc = Rc::clone(&select_mode_rc);
+        let selected_urls_rc = Rc::clone(&selected_urls_rc);
+        let visible_urls_rc = Rc::clone(&visible_urls_rc);
+        let update_bulk_bar = Rc::clone(&update_bulk_bar);
         let ctx_c = ctx.clone();
         let m_rc = Rc::clone(&current_manga);
         let self_slot = Rc::clone(&render_slot);
@@ -351,8 +622,14 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 ch_list.remove(&c);
             }
             let list = chapters_rc.borrow();
-            ch_title.set_text(&format!("Chapters ({})", list.len()));
             let manga_key = m_rc.borrow().key();
+            let filter = filter_rc.borrow().clone();
+            let filter_active = filter.is_active();
+            if filter_active {
+                filter_btn.add_css_class("suggested-action");
+            } else {
+                filter_btn.remove_css_class("suggested-action");
+            }
 
             let has_progress = list.iter().any(|ch| {
                 ctx_c
@@ -367,11 +644,30 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 "Start Reading"
             });
 
-            let indices: Vec<usize> = if reversed_rc.get() {
+            let base_indices: Vec<usize> = if reversed_rc.get() {
                 (0..list.len()).rev().collect()
             } else {
                 (0..list.len()).collect()
             };
+            let indices: Vec<usize> = base_indices
+                .into_iter()
+                .filter(|&idx| chapter_matches_filter(&ctx_c, &manga_key, &list[idx], &filter))
+                .collect();
+
+            if filter_active {
+                ch_title.set_text(&format!("Chapters ({} / {})", indices.len(), list.len()));
+            } else {
+                ch_title.set_text(&format!("Chapters ({})", list.len()));
+            }
+
+            {
+                let mut vis = visible_urls_rc.borrow_mut();
+                vis.clear();
+                vis.extend(indices.iter().map(|&idx| list[idx].url.clone()));
+            }
+            update_bulk_bar();
+
+            let select_mode = select_mode_rc.get();
             let now = glib::DateTime::now_local().ok();
             for idx in indices {
                 let ch = &list[idx];
@@ -382,6 +678,8 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                     .get(&ReadingProgress::key(&manga_key, &ch.url))
                     .cloned();
                 let is_completed = progress.as_ref().is_some_and(|p| p.completed);
+                let is_bookmarked =
+                    is_chapter_bookmarked(&ctx_c.data.borrow(), &manga_key, &ch.url);
                 let subtitle = match progress {
                     Some(ref p) if p.completed => "Read".to_owned(),
                     Some(ref p) => format!("Page {} / {}", p.page_index + 1, p.page_count.max(1)),
@@ -403,6 +701,55 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 if let Some((_, full)) = &released {
                     row.set_tooltip_text(Some(full));
                 }
+
+                if select_mode {
+                    let cb = gtk4::CheckButton::new();
+                    cb.set_valign(gtk4::Align::Center);
+                    cb.set_active(selected_urls_rc.borrow().contains(&ch.url));
+                    let sel_rc = Rc::clone(&selected_urls_rc);
+                    let upd_bar = Rc::clone(&update_bulk_bar);
+                    let url = ch.url.clone();
+                    cb.connect_toggled(move |btn| {
+                        let mut sel = sel_rc.borrow_mut();
+                        if btn.is_active() {
+                            sel.insert(url.clone());
+                        } else {
+                            sel.remove(&url);
+                        }
+                        drop(sel);
+                        upd_bar();
+                    });
+                    row.add_prefix(&cb);
+                }
+
+                let bookmark_btn = gtk4::Button::builder()
+                    .label(if is_bookmarked { "★" } else { "☆" })
+                    .css_classes(if is_bookmarked {
+                        vec!["flat", "accent"]
+                    } else {
+                        vec!["flat"]
+                    })
+                    .valign(gtk4::Align::Center)
+                    .tooltip_text(if is_bookmarked {
+                        "Remove bookmark"
+                    } else {
+                        "Bookmark chapter"
+                    })
+                    .build();
+                {
+                    let ctx_b = ctx_c.clone();
+                    let mk = manga_key.clone();
+                    let ch_url = ch.url.clone();
+                    let self_b = Rc::clone(&self_slot);
+                    bookmark_btn.connect_clicked(move |_| {
+                        toggle_chapter_bookmark(&mut ctx_b.data.borrow_mut(), &mk, &ch_url);
+                        ctx_b.persist();
+                        if let Some(f) = self_b.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
+                row.add_suffix(&bookmark_btn);
 
                 let dl_status = chapter_download_status(&ctx_c, &manga_key, &ch.url);
                 let (dl_icon, dl_tip) = match dl_status {
@@ -435,6 +782,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                             return;
                         }
                         enqueue_chapters(&ctx_dl, &m_dl, std::slice::from_ref(&ch_dl));
+                        ctx_dl.refresh_library();
                         if let Some(f) = self_dl.borrow().as_ref() {
                             f();
                         }
@@ -482,6 +830,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                             );
                         }
                         ctx_m.persist();
+                        ctx_m.refresh_library();
                         if let Some(f) = self_m.borrow().as_ref() {
                             f();
                         }
@@ -489,11 +838,125 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 }
                 row.add_suffix(&mark_btn);
 
+                let more_btn = gtk4::MenuButton::builder()
+                    .label("…")
+                    .css_classes(["flat"])
+                    .valign(gtk4::Align::Center)
+                    .tooltip_text("More chapter actions")
+                    .build();
+                let more_pop = gtk4::Popover::new();
+                let more_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                more_box.set_margin_start(6);
+                more_box.set_margin_end(6);
+                more_box.set_margin_top(6);
+                more_box.set_margin_bottom(6);
+
+                let has_prev = idx + 1 < list.len();
+                let mark_prev_read_btn = gtk4::Button::builder()
+                    .label("Mark previous as read")
+                    .css_classes(["flat"])
+                    .halign(gtk4::Align::Fill)
+                    .sensitive(has_prev)
+                    .build();
+                {
+                    let ctx_p = ctx_c.clone();
+                    let m_p = m_rc.borrow().clone();
+                    let chs_p = Rc::clone(&chapters_rc);
+                    let self_p = Rc::clone(&self_slot);
+                    let pop_p = more_pop.clone();
+                    mark_prev_read_btn.connect_clicked(move |_| {
+                        pop_p.popdown();
+                        let list_p = chs_p.borrow();
+                        if idx + 1 < list_p.len() {
+                            let prev = &list_p[(idx + 1)..];
+                            mark_chapters_read(&mut ctx_p.data.borrow_mut(), &m_p, prev, true);
+                            ctx_p.persist();
+                            ctx_p.refresh_library();
+                        }
+                        drop(list_p);
+                        if let Some(f) = self_p.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
+                more_box.append(&mark_prev_read_btn);
+
+                let mark_prev_unread_btn = gtk4::Button::builder()
+                    .label("Mark previous as unread")
+                    .css_classes(["flat"])
+                    .halign(gtk4::Align::Fill)
+                    .sensitive(has_prev)
+                    .build();
+                {
+                    let ctx_p = ctx_c.clone();
+                    let m_p = m_rc.borrow().clone();
+                    let chs_p = Rc::clone(&chapters_rc);
+                    let self_p = Rc::clone(&self_slot);
+                    let pop_p = more_pop.clone();
+                    mark_prev_unread_btn.connect_clicked(move |_| {
+                        pop_p.popdown();
+                        let list_p = chs_p.borrow();
+                        if idx + 1 < list_p.len() {
+                            let prev = &list_p[(idx + 1)..];
+                            mark_chapters_read(&mut ctx_p.data.borrow_mut(), &m_p, prev, false);
+                            ctx_p.persist();
+                            ctx_p.refresh_library();
+                        }
+                        drop(list_p);
+                        if let Some(f) = self_p.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
+                more_box.append(&mark_prev_unread_btn);
+
+                let del_dl_btn = gtk4::Button::builder()
+                    .label("Delete download")
+                    .css_classes(["flat"])
+                    .halign(gtk4::Align::Fill)
+                    .sensitive(dl_status == Some(DownloadStatus::Done))
+                    .build();
+                {
+                    let ctx_d = ctx_c.clone();
+                    let mk = manga_key.clone();
+                    let ch_url = ch.url.clone();
+                    let self_d = Rc::clone(&self_slot);
+                    let pop_d = more_pop.clone();
+                    del_dl_btn.connect_clicked(move |_| {
+                        pop_d.popdown();
+                        remove_download(&ctx_d, &download_key(&mk, &ch_url));
+                        ctx_d.refresh_library();
+                        if let Some(f) = self_d.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
+                more_box.append(&del_dl_btn);
+                more_pop.set_child(Some(&more_box));
+                more_btn.set_popover(Some(&more_pop));
+                row.add_suffix(&more_btn);
+
                 let ctx_open = ctx_c.clone();
                 let m_open = m_rc.borrow().clone();
                 let chs_open = list.clone();
+                let select_mode_open = Rc::clone(&select_mode_rc);
+                let sel_open = Rc::clone(&selected_urls_rc);
+                let self_open = Rc::clone(&self_slot);
+                let ch_url_open = ch.url.clone();
                 row.connect_activated(move |_| {
-                    let mode = ctx_open.data.borrow().prefs.reader_mode;
+                    if select_mode_open.get() {
+                        {
+                            let mut sel = sel_open.borrow_mut();
+                            if !sel.remove(&ch_url_open) {
+                                sel.insert(ch_url_open.clone());
+                            }
+                        }
+                        if let Some(f) = self_open.borrow().as_ref() {
+                            f();
+                        }
+                        return;
+                    }
+                    let mode = effective_reader_prefs(&ctx_open.data.borrow(), &m_open.key()).0;
                     let init_page = chs_open.get(idx).map_or(0, |ch| {
                         resume_page(&ctx_open.data.borrow(), &m_open.key(), &ch.url)
                     });
@@ -510,6 +973,221 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         })
     };
     *render_slot.borrow_mut() = Some(Rc::clone(&render_chapters));
+
+    // Filter controls wiring
+    {
+        let f_rc = Rc::clone(&filter_rc);
+        let upd = Rc::clone(&updating_filters);
+        let render = Rc::clone(&render_chapters);
+        filter_unread_cb.connect_toggled(move |b| {
+            if upd.get() {
+                return;
+            }
+            f_rc.borrow_mut().unread_only = b.is_active();
+            render();
+        });
+    }
+    {
+        let f_rc = Rc::clone(&filter_rc);
+        let upd = Rc::clone(&updating_filters);
+        let render = Rc::clone(&render_chapters);
+        filter_downloaded_cb.connect_toggled(move |b| {
+            if upd.get() {
+                return;
+            }
+            f_rc.borrow_mut().downloaded_only = b.is_active();
+            render();
+        });
+    }
+    {
+        let f_rc = Rc::clone(&filter_rc);
+        let upd = Rc::clone(&updating_filters);
+        let render = Rc::clone(&render_chapters);
+        filter_bookmarked_cb.connect_toggled(move |b| {
+            if upd.get() {
+                return;
+            }
+            f_rc.borrow_mut().bookmarked_only = b.is_active();
+            render();
+        });
+    }
+    {
+        let f_rc = Rc::clone(&filter_rc);
+        let upd_s = Rc::clone(&updating_scanlator);
+        let upd_f = Rc::clone(&updating_filters);
+        let render = Rc::clone(&render_chapters);
+        scanlator_dd.connect_selected_notify(move |dd| {
+            if upd_s.get() || upd_f.get() {
+                return;
+            }
+            let selected = dd.selected();
+            let scanlator = if selected == 0 {
+                None
+            } else {
+                dd.selected_item()
+                    .and_then(|obj| obj.downcast::<gtk4::StringObject>().ok())
+                    .map(|s| s.string().to_string())
+            };
+            f_rc.borrow_mut().scanlator = scanlator;
+            render();
+        });
+    }
+    {
+        let f_rc = Rc::clone(&filter_rc);
+        let upd_f = Rc::clone(&updating_filters);
+        let u_cb = filter_unread_cb.clone();
+        let d_cb = filter_downloaded_cb.clone();
+        let b_cb = filter_bookmarked_cb.clone();
+        let s_dd = scanlator_dd.clone();
+        let render = Rc::clone(&render_chapters);
+        clear_filters_btn.connect_clicked(move |_| {
+            upd_f.set(true);
+            u_cb.set_active(false);
+            d_cb.set_active(false);
+            b_cb.set_active(false);
+            s_dd.set_selected(0);
+            *f_rc.borrow_mut() = ChapterFilter::default();
+            upd_f.set(false);
+            render();
+        });
+    }
+
+    // Chapter select mode & bulk bar wiring
+    {
+        let sel_mode = Rc::clone(&select_mode_rc);
+        let sel_urls = Rc::clone(&selected_urls_rc);
+        let revealer = ch_bulk_revealer.clone();
+        let render = Rc::clone(&render_chapters);
+        select_toggle_btn.connect_toggled(move |b| {
+            let active = b.is_active();
+            sel_mode.set(active);
+            if !active {
+                sel_urls.borrow_mut().clear();
+            }
+            revealer.set_reveal_child(active);
+            render();
+        });
+    }
+    {
+        let sel_toggle = select_toggle_btn.clone();
+        bulk_done_btn.connect_clicked(move |_| {
+            sel_toggle.set_active(false);
+        });
+    }
+    {
+        let sel_urls = Rc::clone(&selected_urls_rc);
+        let vis_urls = Rc::clone(&visible_urls_rc);
+        let render = Rc::clone(&render_chapters);
+        bulk_select_all_btn.connect_clicked(move |_| {
+            let vis = vis_urls.borrow();
+            let mut sel = sel_urls.borrow_mut();
+            let all_selected = !vis.is_empty() && vis.iter().all(|u| sel.contains(u));
+            if all_selected {
+                for u in vis.iter() {
+                    sel.remove(u);
+                }
+            } else {
+                for u in vis.iter() {
+                    sel.insert(u.clone());
+                }
+            }
+            drop(sel);
+            drop(vis);
+            render();
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let chs_rc = Rc::clone(&chapters_rc);
+        let sel_urls = Rc::clone(&selected_urls_rc);
+        let render = Rc::clone(&render_chapters);
+        bulk_mark_read_btn.connect_clicked(move |_| {
+            let manga = m_rc.borrow().clone();
+            let sel = sel_urls.borrow();
+            let chosen: Vec<ChapterItem> = chs_rc
+                .borrow()
+                .iter()
+                .filter(|ch| sel.contains(&ch.url))
+                .cloned()
+                .collect();
+            drop(sel);
+            if !chosen.is_empty() {
+                mark_chapters_read(&mut ctx_c.data.borrow_mut(), &manga, &chosen, true);
+                ctx_c.persist();
+                ctx_c.refresh_library();
+                render();
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let chs_rc = Rc::clone(&chapters_rc);
+        let sel_urls = Rc::clone(&selected_urls_rc);
+        let render = Rc::clone(&render_chapters);
+        bulk_mark_unread_btn.connect_clicked(move |_| {
+            let manga = m_rc.borrow().clone();
+            let sel = sel_urls.borrow();
+            let chosen: Vec<ChapterItem> = chs_rc
+                .borrow()
+                .iter()
+                .filter(|ch| sel.contains(&ch.url))
+                .cloned()
+                .collect();
+            drop(sel);
+            if !chosen.is_empty() {
+                mark_chapters_read(&mut ctx_c.data.borrow_mut(), &manga, &chosen, false);
+                ctx_c.persist();
+                ctx_c.refresh_library();
+                render();
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let chs_rc = Rc::clone(&chapters_rc);
+        let sel_urls = Rc::clone(&selected_urls_rc);
+        let render = Rc::clone(&render_chapters);
+        bulk_download_btn.connect_clicked(move |_| {
+            let manga = m_rc.borrow().clone();
+            let sel = sel_urls.borrow();
+            let chosen: Vec<ChapterItem> = chs_rc
+                .borrow()
+                .iter()
+                .filter(|ch| sel.contains(&ch.url))
+                .cloned()
+                .collect();
+            drop(sel);
+            if !chosen.is_empty() {
+                enqueue_chapters(&ctx_c, &manga, &chosen);
+                ctx_c.refresh_library();
+                render();
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let m_rc = Rc::clone(&current_manga);
+        let sel_urls = Rc::clone(&selected_urls_rc);
+        let render = Rc::clone(&render_chapters);
+        bulk_delete_dl_btn.connect_clicked(move |_| {
+            let mk = m_rc.borrow().key();
+            let urls: Vec<String> = sel_urls.borrow().iter().cloned().collect();
+            let mut removed = 0usize;
+            for url in urls {
+                if chapter_download_status(&ctx_c, &mk, &url) == Some(DownloadStatus::Done) {
+                    remove_download(&ctx_c, &download_key(&mk, &url));
+                    removed += 1;
+                }
+            }
+            if removed > 0 {
+                ctx_c.refresh_library();
+                render();
+            }
+        });
+    }
     {
         // Back from the reader: show the progress made there.
         let render = Rc::downgrade(&render_chapters);
@@ -561,6 +1239,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                 return;
             }
             enqueue_chapters(&ctx_c, &manga, &unread);
+            ctx_c.refresh_library();
             render();
         });
     }
@@ -577,7 +1256,7 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
             }
             let manga = m_rc.borrow().clone();
             let manga_key = manga.key();
-            let mode = ctx_c.data.borrow().prefs.reader_mode;
+            let mode = effective_reader_prefs(&ctx_c.data.borrow(), &manga_key).0;
             let resume = {
                 let data = ctx_c.data.borrow();
                 list.iter()
@@ -652,6 +1331,13 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         *current_manga.borrow_mut() = merged;
         if !cached_chapters.is_empty() {
             read_btn.set_sensitive(true);
+            sync_scanlator_dropdown(
+                &scanlator_dd,
+                &cached_chapters,
+                &filter_rc,
+                &updating_scanlator,
+            );
+            sync_chapter_stats_if_in_library(ctx, &initial.key(), &cached_chapters);
             *chapters_rc.borrow_mut() = cached_chapters;
             render_chapters();
         }
@@ -669,6 +1355,9 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
         let render = Rc::clone(&render_chapters);
         let ch_spinner_c = ch_spinner.clone();
         let read_btn_c = read_btn.clone();
+        let scanlator_dd_c = scanlator_dd.clone();
+        let filter_rc_c = Rc::clone(&filter_rc);
+        let updating_scanlator_c = Rc::clone(&updating_scanlator);
         let pane_weak = toolbar_view.downgrade();
         let retry_manga = initial.clone();
 
@@ -697,7 +1386,14 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
                         let saved_manga = m_rc.borrow().clone();
                         ctx_done.cache.save_details(&saved_manga, &chs);
                         read_btn_c.set_sensitive(!chs.is_empty());
+                        sync_chapter_stats_if_in_library(&ctx_done, &saved_manga.key(), &chs);
                         if chs != *chs_rc.borrow() {
+                            sync_scanlator_dropdown(
+                                &scanlator_dd_c,
+                                &chs,
+                                &filter_rc_c,
+                                &updating_scanlator_c,
+                            );
                             *chs_rc.borrow_mut() = chs;
                             render();
                         }
@@ -723,6 +1419,283 @@ pub fn show_manga_details(ctx: &AppCtx, initial: MangaItem) {
     }
 
     ctx.show_details_pane(&toolbar_view);
+}
+
+#[derive(Debug, Clone, Default)]
+struct ChapterFilter {
+    unread_only: bool,
+    downloaded_only: bool,
+    bookmarked_only: bool,
+    scanlator: Option<String>,
+}
+
+impl ChapterFilter {
+    fn is_active(&self) -> bool {
+        self.unread_only || self.downloaded_only || self.bookmarked_only || self.scanlator.is_some()
+    }
+}
+
+fn chapter_matches_filter(
+    ctx: &AppCtx,
+    manga_key: &str,
+    ch: &ChapterItem,
+    filter: &ChapterFilter,
+) -> bool {
+    if filter.unread_only {
+        let pkey = ReadingProgress::key(manga_key, &ch.url);
+        let completed = ctx
+            .data
+            .borrow()
+            .progress
+            .get(&pkey)
+            .is_some_and(|p| p.completed);
+        if completed {
+            return false;
+        }
+    }
+    if filter.downloaded_only
+        && chapter_download_status(ctx, manga_key, &ch.url) != Some(DownloadStatus::Done)
+    {
+        return false;
+    }
+    if filter.bookmarked_only && !is_chapter_bookmarked(&ctx.data.borrow(), manga_key, &ch.url) {
+        return false;
+    }
+    if let Some(ref want) = filter.scanlator {
+        let got = ch.scanlator.as_deref().unwrap_or("").trim();
+        if got != want {
+            return false;
+        }
+    }
+    true
+}
+
+fn sync_scanlator_dropdown(
+    dd: &gtk4::DropDown,
+    chapters: &[ChapterItem],
+    filter_rc: &RefCell<ChapterFilter>,
+    updating: &Cell<bool>,
+) {
+    let unique: BTreeSet<&str> = chapters
+        .iter()
+        .filter_map(|ch| ch.scanlator.as_deref().map(str::trim))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut items = Vec::with_capacity(unique.len() + 1);
+    items.push("All scanlators");
+    items.extend(unique.iter().copied());
+
+    let current = filter_rc.borrow().scanlator.clone();
+    let selected_idx = current
+        .as_deref()
+        .and_then(|want| unique.iter().position(|&s| s == want))
+        .map_or(0, |pos| (pos + 1) as u32);
+    if selected_idx == 0 && current.is_some() {
+        filter_rc.borrow_mut().scanlator = None;
+    }
+
+    updating.set(true);
+    dd.set_model(Some(&gtk4::StringList::new(&items)));
+    dd.set_selected(selected_idx);
+    updating.set(false);
+}
+
+fn sync_chapter_stats_if_in_library(ctx: &AppCtx, manga_key: &str, chapters: &[ChapterItem]) {
+    let in_library = ctx
+        .data
+        .borrow()
+        .library
+        .iter()
+        .any(|m| m.key() == manga_key);
+    if !in_library {
+        return;
+    }
+    update_chapter_stats(&mut ctx.data.borrow_mut(), manga_key, chapters);
+    ctx.persist();
+    ctx.refresh_library();
+}
+
+fn open_reader_settings_dialog(ctx: &AppCtx, manga_key: &str) {
+    let dlg = adw::Dialog::builder()
+        .title("Reader Settings")
+        .content_width(380)
+        .content_height(340)
+        .build();
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&adw::HeaderBar::new());
+
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    content.set_margin_top(12);
+    content.set_margin_bottom(16);
+
+    let (global_mode, global_dir, global_scale, initial_ov) = {
+        let data = ctx.data.borrow();
+        (
+            data.prefs.reader_mode,
+            data.prefs.reading_direction,
+            data.prefs.reader_scale,
+            data.reader_overrides
+                .get(manga_key)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
+
+    let group = adw::PreferencesGroup::new();
+
+    let mode_default = format!("Default ({})", global_mode.label());
+    let mode_row = adw::ComboRow::builder()
+        .title("Reading mode")
+        .model(&gtk4::StringList::new(&[
+            mode_default.as_str(),
+            ReaderMode::Auto.label(),
+            ReaderMode::Webtoon.label(),
+            ReaderMode::SinglePage.label(),
+            ReaderMode::DoublePage.label(),
+        ]))
+        .build();
+    mode_row.set_selected(match initial_ov.mode {
+        None => 0,
+        Some(ReaderMode::Auto) => 1,
+        Some(ReaderMode::Webtoon) => 2,
+        Some(ReaderMode::SinglePage) => 3,
+        Some(ReaderMode::DoublePage) => 4,
+    });
+    group.add(&mode_row);
+
+    let dir_default = format!("Default ({})", global_dir.label());
+    let dir_row = adw::ComboRow::builder()
+        .title("Paged reading direction")
+        .model(&gtk4::StringList::new(&[
+            dir_default.as_str(),
+            ReadingDirection::LeftToRight.label(),
+            ReadingDirection::RightToLeft.label(),
+        ]))
+        .build();
+    dir_row.set_selected(match initial_ov.direction {
+        None => 0,
+        Some(ReadingDirection::LeftToRight) => 1,
+        Some(ReadingDirection::RightToLeft) => 2,
+    });
+    group.add(&dir_row);
+
+    let scale_default = format!("Default ({})", global_scale.label());
+    let scale_row = adw::ComboRow::builder()
+        .title("Image scaling")
+        .model(&gtk4::StringList::new(&[
+            scale_default.as_str(),
+            ReaderScale::FitWidth.label(),
+            ReaderScale::FitHeight.label(),
+            ReaderScale::FitPage.label(),
+            ReaderScale::Original.label(),
+        ]))
+        .build();
+    scale_row.set_selected(match initial_ov.scale {
+        None => 0,
+        Some(ReaderScale::FitWidth) => 1,
+        Some(ReaderScale::FitHeight) => 2,
+        Some(ReaderScale::FitPage) => 3,
+        Some(ReaderScale::Original) => 4,
+    });
+    group.add(&scale_row);
+    content.append(&group);
+
+    let ov_rc = Rc::new(RefCell::new(initial_ov));
+    let resetting = Rc::new(Cell::new(false));
+    let key_owned = manga_key.to_owned();
+
+    let save_ov = {
+        let ctx_s = ctx.clone();
+        let key_s = key_owned.clone();
+        let ov_s = Rc::clone(&ov_rc);
+        Rc::new(move || {
+            set_reader_overrides(&mut ctx_s.data.borrow_mut(), &key_s, ov_s.borrow().clone());
+            ctx_s.persist();
+        })
+    };
+
+    {
+        let ov_m = Rc::clone(&ov_rc);
+        let save_m = Rc::clone(&save_ov);
+        let r = Rc::clone(&resetting);
+        mode_row.connect_selected_notify(move |row| {
+            if r.get() {
+                return;
+            }
+            ov_m.borrow_mut().mode = match row.selected() {
+                1 => Some(ReaderMode::Auto),
+                2 => Some(ReaderMode::Webtoon),
+                3 => Some(ReaderMode::SinglePage),
+                4 => Some(ReaderMode::DoublePage),
+                _ => None,
+            };
+            save_m();
+        });
+    }
+    {
+        let ov_d = Rc::clone(&ov_rc);
+        let save_d = Rc::clone(&save_ov);
+        let r = Rc::clone(&resetting);
+        dir_row.connect_selected_notify(move |row| {
+            if r.get() {
+                return;
+            }
+            ov_d.borrow_mut().direction = match row.selected() {
+                1 => Some(ReadingDirection::LeftToRight),
+                2 => Some(ReadingDirection::RightToLeft),
+                _ => None,
+            };
+            save_d();
+        });
+    }
+    {
+        let ov_s = Rc::clone(&ov_rc);
+        let save_s = Rc::clone(&save_ov);
+        let r = Rc::clone(&resetting);
+        scale_row.connect_selected_notify(move |row| {
+            if r.get() {
+                return;
+            }
+            ov_s.borrow_mut().scale = match row.selected() {
+                1 => Some(ReaderScale::FitWidth),
+                2 => Some(ReaderScale::FitHeight),
+                3 => Some(ReaderScale::FitPage),
+                4 => Some(ReaderScale::Original),
+                _ => None,
+            };
+            save_s();
+        });
+    }
+
+    let reset_btn = gtk4::Button::builder()
+        .label("Reset to Defaults")
+        .halign(gtk4::Align::End)
+        .margin_top(4)
+        .build();
+    {
+        let ov_r = Rc::clone(&ov_rc);
+        let save_r = Rc::clone(&save_ov);
+        let r = Rc::clone(&resetting);
+        let m_row = mode_row.clone();
+        let d_row = dir_row.clone();
+        let s_row = scale_row.clone();
+        reset_btn.connect_clicked(move |_| {
+            r.set(true);
+            m_row.set_selected(0);
+            d_row.set_selected(0);
+            s_row.set_selected(0);
+            r.set(false);
+            *ov_r.borrow_mut() = MangaReaderOverrides::default();
+            save_r();
+        });
+    }
+    content.append(&reset_btn);
+
+    tv.set_content(Some(&content));
+    dlg.set_child(Some(&tv));
+    dlg.present(Some(&ctx.window));
 }
 
 /// The row text and tooltip for a chapter uploaded at `uploaded_ms` (unix
