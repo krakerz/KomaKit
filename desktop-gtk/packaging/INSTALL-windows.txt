@@ -17,7 +17,7 @@ What is included
 Data and logs
 -------------
 Library, history, downloads, extensions, plugins, and logs are stored in:
-  %USERPROFILE%\.komakit-desktop
+  %APPDATA%\KomaKit
 
 Updates
 -------
