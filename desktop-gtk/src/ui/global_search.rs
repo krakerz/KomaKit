@@ -39,6 +39,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
     root.set_hexpand(true);
 
     let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    bar.add_css_class("kk-surface");
     bar.set_margin_start(16);
     bar.set_margin_end(16);
     bar.set_margin_top(12);
@@ -59,7 +60,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
 
     let search_btn = gtk4::Button::builder()
         .label("Search")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     bar.append(&search_btn);
     root.append(&bar);
@@ -72,6 +73,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
     let spinner = gtk4::Spinner::new();
     let progress_lbl = gtk4::Label::new(None);
     progress_lbl.add_css_class("dim-label");
+    progress_lbl.add_css_class("kk-tnum");
     progress_row.append(&spinner);
     progress_row.append(&progress_lbl);
     root.append(&progress_row);
@@ -101,7 +103,7 @@ pub fn build_global_search_view(ctx: &AppCtx) -> GlobalSearchView {
         .build();
     let open_ext_btn = gtk4::Button::builder()
         .label("Open Extensions")
-        .css_classes(["suggested-action", "pill"])
+        .css_classes(["kk-cta"])
         .halign(gtk4::Align::Center)
         .build();
     let ctx_ext = ctx.clone();
@@ -386,7 +388,8 @@ fn append_source_section(
         }
         Ok(items) => {
             let count_lbl = gtk4::Label::new(Some(&plural(items.len(), "hit")));
-            count_lbl.add_css_class("status-pill");
+            count_lbl.add_css_class("kk-tag");
+            count_lbl.add_css_class("kk-tnum");
             header.append(&count_lbl);
             section.append(&header);
 
@@ -419,7 +422,7 @@ fn append_source_section(
 
                 let solve_btn = gtk4::Button::builder()
                     .label("Solve in browser")
-                    .css_classes(["suggested-action"])
+                    .css_classes(["kk-cta"])
                     .valign(gtk4::Align::Center)
                     .build();
                 let ctx_btn = ctx.clone();

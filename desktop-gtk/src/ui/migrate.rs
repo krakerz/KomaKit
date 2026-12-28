@@ -118,6 +118,7 @@ pub fn open_migrate_dialog(ctx: &AppCtx, old_manga: MangaItem, old_chapters: Vec
     search_page.set_margin_bottom(16);
 
     let top_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    top_bar.add_css_class("kk-surface");
     let search_entry = gtk4::SearchEntry::builder()
         .hexpand(true)
         .text(&old_manga.title)
@@ -125,7 +126,7 @@ pub fn open_migrate_dialog(ctx: &AppCtx, old_manga: MangaItem, old_chapters: Vec
         .build();
     let search_btn = gtk4::Button::builder()
         .label("Search")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     let search_spinner = gtk4::Spinner::new();
     search_spinner.set_visible(false);
@@ -137,6 +138,7 @@ pub fn open_migrate_dialog(ctx: &AppCtx, old_manga: MangaItem, old_chapters: Vec
     let status_lbl = gtk4::Label::new(None);
     status_lbl.set_xalign(0.0);
     status_lbl.add_css_class("dim-label");
+    status_lbl.add_css_class("kk-tnum");
     search_page.append(&status_lbl);
 
     let results_stack = gtk4::Stack::new();
@@ -147,7 +149,7 @@ pub fn open_migrate_dialog(ctx: &AppCtx, old_manga: MangaItem, old_chapters: Vec
         .hexpand(true)
         .build();
     let list_box = gtk4::ListBox::new();
-    list_box.add_css_class("boxed-list");
+    list_box.add_css_class("kk-flat-list");
     list_box.set_selection_mode(gtk4::SelectionMode::None);
     list_box.set_valign(gtk4::Align::Start);
     scroll.set_child(Some(&list_box));
@@ -228,7 +230,7 @@ pub fn open_migrate_dialog(ctx: &AppCtx, old_manga: MangaItem, old_chapters: Vec
     let back_btn = gtk4::Button::with_label("Back");
     let migrate_btn = gtk4::Button::builder()
         .label("Migrate")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .sensitive(false)
         .build();
     btn_bar.append(&back_btn);
@@ -498,6 +500,7 @@ pub fn open_migrate_dialog(ctx: &AppCtx, old_manga: MangaItem, old_chapters: Vec
                                         candidate.source_name,
                                         source_lang.to_uppercase()
                                     )))
+                                    .css_classes(["kk-flat-row"])
                                     .activatable(true)
                                     .build();
                                 let sel_btn = gtk4::Button::builder()

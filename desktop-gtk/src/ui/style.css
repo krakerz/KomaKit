@@ -1,6 +1,456 @@
+/* KomaKit Desktop — Ink-Charcoal Design System (4px corners, tonal fill, zero boxed-list chrome) */
+
+@define-color accent_bg_color #df8b57;
+@define-color accent_color #df8b57;
+@define-color accent_fg_color #120d0a;
+
+/* ── Global semantic tokens ─────────────────────────────────────────────── */
+@define-color kk_rail #0d0e11;
+@define-color kk_ground #121317;
+@define-color kk_surface #181a20;
+@define-color kk_raised #20232b;
+@define-color kk_hover #292d37;
+@define-color kk_text #e4e6ec;
+@define-color kk_quiet #8d93a1;
+@define-color kk_dim rgba(228, 230, 236, 0.42);
+@define-color kk_ok #5fb39b;
+@define-color kk_ok_bg #20443c;
+@define-color kk_ok_fg #d5e8e3;
+@define-color kk_bookmark #d4a054;
+@define-color kk_warn #cfa052;
+@define-color kk_error #c96b5e;
+@define-color kk_error_bg #4a221f;
+
+/* ── Global 4px corner radius & dark surface base ───────────────────────── */
+window.kk-dark,
+window.kk-dark dialog,
+window.kk-dark sheet,
+window.kk-dark .dialog-vbox,
+window.kk-dark preferencespage {
+    --dialog-bg-color: #121317;
+    --dialog-fg-color: #e4e6ec;
+    --window-bg-color: #121317;
+    --window-fg-color: #e4e6ec;
+    --view-bg-color: #121317;
+    --view-fg-color: #e4e6ec;
+    --headerbar-bg-color: #121317;
+    --headerbar-fg-color: #e4e6ec;
+    --card-bg-color: #181a20;
+    --card-fg-color: #e4e6ec;
+    --popover-bg-color: #141519;
+    --popover-fg-color: #e4e6ec;
+    background-color: #121317;
+    color: #e4e6ec;
+}
+
+window.kk-dark headerbar,
+window.kk-dark .kk-headerbar {
+    min-height: 48px;
+    background-color: #121317;
+    color: #e4e6ec;
+    border: none;
+    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+headerbar.kk-headerbar {
+    min-height: 48px;
+    border: none;
+    box-shadow: inset 0 -1px 0 alpha(@window_fg_color, 0.06);
+}
+
+window.kk-dark headerbar.kk-sidebar-header,
+window.kk-dark .kk-sidebar headerbar {
+    background-color: #0d0e11;
+    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+}
+
+headerbar.kk-sidebar-header {
+    min-height: 48px;
+    border: none;
+}
+
+window.kk-dark .kk-sidebar {
+    background-color: #0d0e11;
+    color: #e4e6ec;
+}
+
+.kk-sidebar {
+    border: none;
+    box-shadow: none;
+}
+
+/* Uniform 4px radii across controls */
+button,
+togglebutton,
+menubutton > button,
+dropdown > button,
+entry,
+searchentry,
+spinbutton,
+combobox button,
+popover > contents,
+dialog,
+window.kk-dark dialog,
+.card,
+checkbutton check,
+progressbar trough,
+progressbar progress {
+    border-radius: 4px;
+}
+
+window.kk-dark switch {
+    border-radius: 999px;
+    background-color: #292d37;
+    min-width: 40px;
+    min-height: 22px;
+    border: none;
+    box-shadow: none;
+}
+
+window.kk-dark switch:checked {
+    background-color: #df8b57;
+}
+
+window.kk-dark switch > slider {
+    border-radius: 999px;
+    background-color: #e4e6ec;
+    min-width: 16px;
+    min-height: 16px;
+    margin: 3px;
+    box-shadow: none;
+}
+
+.linked > button:first-child,
+.linked > togglebutton:first-child {
+    border-top-left-radius: 4px;
+    border-bottom-left-radius: 4px;
+}
+
+.linked > button:last-child,
+.linked > togglebutton:last-child {
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+}
+
+window.kk-dark entry,
+window.kk-dark searchentry,
+window.kk-dark dropdown > button,
+window.kk-dark spinbutton {
+    background-color: #20232b;
+    color: #e4e6ec;
+    border: 1px solid transparent;
+    box-shadow: none;
+}
+
+window.kk-dark entry:focus-within,
+window.kk-dark searchentry:focus-within {
+    border-color: rgba(223, 139, 87, 0.55);
+    box-shadow: none;
+}
+
+window.kk-dark row.entry:focus-within {
+    outline: 1px solid rgba(223, 139, 87, 0.55);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+
+window.kk-dark popover > contents {
+    background-color: #181a20;
+    color: #e4e6ec;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+window.kk-dark popover.menu modelbutton {
+    border-radius: 4px;
+}
+
+window.kk-dark popover.menu modelbutton:hover {
+    background-color: #292d37;
+}
+
+window.kk-dark dialog,
+window.kk-dark sheet,
+window.kk-dark .dialog-action-area,
+window.kk-dark .message-dialog-content {
+    background-color: #121317;
+    color: #e4e6ec;
+}
+
+window.kk-dark button.suggested-action,
+button.kk-cta,
+.kk-cta {
+    background-color: #df8b57;
+    color: #120d0a;
+    border-radius: 4px;
+    font-weight: 600;
+    border: none;
+    box-shadow: none;
+}
+
+window.kk-dark button.suggested-action:hover,
+button.kk-cta:hover,
+.kk-cta:hover {
+    background-color: #e69969;
+}
+
+window.kk-dark button.destructive-action {
+    background-color: #4a221f;
+    color: #e4e6ec;
+    border-radius: 4px;
+    border: none;
+    box-shadow: none;
+}
+
+window.kk-dark button.destructive-action:hover {
+    background-color: #c96b5e;
+    color: #120d0a;
+}
+
+window.kk-dark .dim-label {
+    color: #8d93a1;
+}
+
+window.kk-dark banner > revealer > widget {
+    background-color: #4a221f;
+    color: #e4e6ec;
+    border: none;
+}
+
+/* ── Flat borderless lists (replaces Adwaita boxed-list globally) ────────── */
+list.boxed-list,
+list.boxed-list-separate,
+list.kk-list,
+list.kk-flat-list {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+list.boxed-list > row,
+list.boxed-list-separate > row,
+list.kk-list > row,
+list.kk-flat-list > row,
+.kk-flat-row {
+    min-height: 44px;
+    border-radius: 4px;
+    margin: 2px 0;
+    border: none;
+    box-shadow: none;
+    background-color: alpha(@window_fg_color, 0.045);
+}
+
+window.kk-dark list.boxed-list > row,
+window.kk-dark list.boxed-list-separate > row,
+window.kk-dark list.kk-list > row,
+window.kk-dark list.kk-flat-list > row,
+window.kk-dark .kk-flat-row {
+    background-color: #181a20;
+    color: #e4e6ec;
+    border: none;
+    box-shadow: none;
+}
+
+list.boxed-list > row:hover,
+list.boxed-list-separate > row:hover,
+list.kk-list > row:hover,
+list.kk-flat-list > row:hover,
+.kk-flat-row:hover {
+    background-color: alpha(@window_fg_color, 0.075);
+}
+
+window.kk-dark list.boxed-list > row:hover,
+window.kk-dark list.boxed-list-separate > row:hover,
+window.kk-dark list.kk-list > row:hover,
+window.kk-dark list.kk-flat-list > row:hover,
+window.kk-dark .kk-flat-row:hover {
+    background-color: #20232b;
+}
+
+list.boxed-list > row:first-child,
+list.boxed-list > row:last-child,
+list.kk-list > row:first-child,
+list.kk-list > row:last-child {
+    border-radius: 4px;
+}
+
+.kk-flat-row {
+    font-feature-settings: "tnum";
+}
+
+/* ── Shared utility classes for views ───────────────────────────────────── */
+.kk-surface {
+    background-color: alpha(@window_fg_color, 0.045);
+    border-radius: 4px;
+    border: none;
+}
+
+window.kk-dark .kk-surface {
+    background-color: #181a20;
+}
+
+.kk-raised {
+    background-color: alpha(@window_fg_color, 0.08);
+    border-radius: 4px;
+    border: none;
+}
+
+window.kk-dark .kk-raised {
+    background-color: #20232b;
+}
+
+.kk-tnum {
+    font-feature-settings: "tnum";
+}
+
+/* ── Tags & badges (4px corners everywhere, no 999px pills) ─────────────── */
+.kk-tag,
+.genre-pill,
+.status-pill,
+.badge-pill {
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 0.78em;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+
+.genre-pill {
+    background-color: alpha(@accent_color, 0.16);
+    color: @accent_color;
+}
+
+.status-pill,
+.badge-pill {
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+window.kk-dark .status-pill,
+window.kk-dark .badge-pill {
+    background-color: #20232b;
+    color: #e4e6ec;
+}
+
+.badge-pill.adult,
+.kk-tag.adult,
+.kk-toolbar-tag.adult,
+window.kk-dark .badge-pill.adult,
+window.kk-dark .kk-tag.adult,
+window.kk-dark .kk-toolbar-tag.adult {
+    min-height: 34px;
+    padding: 0 11px;
+    border-radius: 4px;
+    background-color: rgba(207, 160, 82, 0.16);
+    color: #cfa052;
+    font-size: 0.95em;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.kk-toolbar-tag {
+    min-height: 34px;
+    padding: 0 10px;
+    border-radius: 4px;
+    font-size: 0.85em;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+
+/* ── Sidebar navigation ─────────────────────────────────────────────────── */
+list.kk-nav-list,
+list.navigation-sidebar.kk-nav-list {
+    background: transparent;
+    border: none;
+    padding: 6px 0;
+}
+
+list.kk-nav-list > row.kk-nav-row {
+    min-height: 36px;
+    border-radius: 4px;
+    margin: 1px 8px;
+    padding: 0 8px 0 0;
+    background: transparent;
+    color: #8d93a1;
+}
+
+window:not(.kk-dark) list.kk-nav-list > row.kk-nav-row {
+    color: alpha(@window_fg_color, 0.75);
+}
+
+list.kk-nav-list > row.kk-nav-row.kk-nav-group-start {
+    margin-top: 14px;
+}
+
+list.kk-nav-list > row.kk-nav-row:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+window.kk-dark list.kk-nav-list > row.kk-nav-row:hover {
+    background-color: #181a20;
+    color: #e4e6ec;
+}
+
+list.kk-nav-list > row.kk-nav-row:selected {
+    background-color: alpha(#df8b57, 0.12);
+    color: #df8b57;
+    font-weight: 600;
+}
+
+window.kk-dark list.kk-nav-list > row.kk-nav-row:selected {
+    background-color: #181a20;
+    color: #df8b57;
+    font-weight: 600;
+}
+
+.kk-nav-row-bar {
+    min-width: 3px;
+    min-height: 18px;
+    border-radius: 2px;
+    background-color: transparent;
+    margin-right: 9px;
+}
+
+row.kk-nav-row:selected .kk-nav-row-bar {
+    background-color: #df8b57;
+}
+
+.kk-nav-section {
+    min-height: 12px;
+    margin-top: 12px;
+}
+
+.kk-nav-badge {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 6px;
+    margin-right: 6px;
+    border-radius: 4px;
+    background-color: rgba(223, 139, 87, 0.22);
+    color: #df8b57;
+    font-size: 0.78em;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.kk-sidebar-status {
+    background-color: alpha(@window_fg_color, 0.06);
+    color: alpha(@window_fg_color, 0.65);
+    border-radius: 4px;
+    font-size: 0.8em;
+    font-feature-settings: "tnum";
+    padding: 6px 10px;
+}
+
+window.kk-dark .kk-sidebar-status {
+    background-color: #181a20;
+    color: #8d93a1;
+}
+
+/* ── Manga cards & cover grid ───────────────────────────────────────────── */
 .manga-card-btn {
     padding: 4px;
-    border-radius: 10px;
+    border-radius: 4px;
     background: transparent;
 }
 
@@ -8,76 +458,25 @@
     background-color: alpha(@window_fg_color, 0.08);
 }
 
+window.kk-dark .manga-card-btn:hover {
+    background-color: #20232b;
+}
+
 .manga-cover-frame {
-    border-radius: 8px;
+    border-radius: 4px;
     background-color: alpha(@window_fg_color, 0.08);
+}
+
+window.kk-dark .manga-cover-frame {
+    background-color: #181a20;
 }
 
 .manga-cover {
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
-.reader-canvas {
-    background-color: #111114;
-}
-
-.reader-canvas.reader-bg-black {
-    background-color: #000000;
-}
-
-.reader-canvas.reader-bg-gray {
-    background-color: #2a2a2a;
-}
-
-.reader-canvas.reader-bg-white {
-    background-color: #f5f5f5;
-}
-
-.reader-overlay-bar {
-    background-color: alpha(#111114, 0.88);
-    border-radius: 10px;
-    padding: 6px 12px;
-}
-
-.genre-pill {
-    padding: 3px 10px;
-    border-radius: 999px;
-    background-color: alpha(@accent_color, 0.16);
-    color: @accent_color;
-    font-size: 0.82em;
-    font-weight: 500;
-}
-
-.status-pill {
-    padding: 3px 10px;
-    border-radius: 999px;
-    background-color: alpha(@window_fg_color, 0.08);
-    font-size: 0.82em;
-}
-
-.right-pane {
-    border-left: 1px solid alpha(@window_fg_color, 0.12);
-    background-color: @window_bg_color;
-}
-
-.wrap-row > flowboxchild {
-    padding: 0;
-}
-
-.badge-pill {
-    padding: 3px 8px;
-    border-radius: 999px;
-    background-color: alpha(@window_fg_color, 0.08);
-    font-size: 0.82em;
-}
-
-.badge-pill.adult {
-    padding: 3px 8px;
-    border-radius: 999px;
-    background-color: alpha(@warning_color, 0.14);
-    color: mix(@warning_color, @window_fg_color, 0.25);
-    font-size: 0.82em;
-    font-weight: 700;
+.manga-cover-overlay {
+    border-radius: 4px;
 }
 
 .cover-badges {
@@ -95,42 +494,121 @@
 }
 
 .cover-badge-unread {
-    background-color: rgba(17, 18, 21, 0.88);
-    color: #e4e6ea;
+    background-color: rgba(13, 14, 17, 0.9);
+    color: #e4e6ec;
 }
 
 .cover-badge-downloaded {
-    background-color: rgba(32, 68, 60, 0.92);
+    background-color: rgba(32, 68, 60, 0.94);
     color: #d5e8e3;
+}
+
+progressbar.kk-cover-progress,
+progressbar.kk-cover-progress trough {
+    min-height: 2px;
+    border: none;
+    border-radius: 0;
+    background-color: rgba(13, 14, 17, 0.72);
+    padding: 0;
+    margin: 0;
+}
+
+progressbar.kk-cover-progress progress {
+    min-height: 2px;
+    border: none;
+    border-radius: 0;
+    background-color: #df8b57;
 }
 
 .cover-select-badge {
     min-width: 20px;
     min-height: 20px;
     border-radius: 4px;
-    border: 1px solid rgba(228, 230, 234, 0.55);
-    background-color: rgba(17, 18, 21, 0.78);
-    color: #e4e6ea;
+    border: 1px solid rgba(228, 230, 236, 0.55);
+    background-color: rgba(13, 14, 17, 0.8);
+    color: #e4e6ec;
     font-size: 0.75em;
     font-weight: 700;
 }
 
 .cover-select-badge.selected {
-    border-color: @accent_bg_color;
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
+    border-color: #df8b57;
+    background-color: #df8b57;
+    color: #120d0a;
 }
 
 .manga-card-selected {
-    background-color: alpha(@accent_bg_color, 0.16);
-    outline: 2px solid @accent_bg_color;
+    background-color: alpha(#df8b57, 0.16);
+    outline: 2px solid #df8b57;
     outline-offset: -2px;
+}
+
+.manga-card-title {
+    font-weight: 600;
+    font-size: 0.9em;
+    line-height: 1.25;
+}
+
+window.kk-dark .manga-card-title {
+    color: #e4e6ec;
+}
+
+.manga-card-source {
+    font-size: 0.8em;
+    color: #8d93a1;
+}
+
+window:not(.kk-dark) .manga-card-source {
+    color: alpha(@window_fg_color, 0.62);
+}
+
+/* ── Split pane & bulk bar ──────────────────────────────────────────────── */
+.right-pane {
+    border-left: 1px solid alpha(@window_fg_color, 0.08);
+    background-color: @window_bg_color;
+}
+
+window.kk-dark .right-pane {
+    border-left: 1px solid rgba(255, 255, 255, 0.05);
+    background-color: #121317;
+}
+
+.wrap-row > flowboxchild {
+    padding: 0;
 }
 
 .library-bulk-bar {
     background-color: @headerbar_bg_color;
     border-top: 1px solid @borders;
     padding: 8px 16px;
+}
+
+window.kk-dark .library-bulk-bar {
+    background-color: #0d0e11;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ── Reader ─────────────────────────────────────────────────────────────── */
+.reader-canvas {
+    background-color: #111114;
+}
+
+.reader-canvas.reader-bg-black {
+    background-color: #000000;
+}
+
+.reader-canvas.reader-bg-gray {
+    background-color: #2a2a2a;
+}
+
+.reader-canvas.reader-bg-white {
+    background-color: #f5f5f5;
+}
+
+.reader-overlay-bar {
+    background-color: alpha(#121317, 0.9);
+    border-radius: 4px;
+    padding: 6px 12px;
 }
 
 .reader-scrubber {
@@ -146,4 +624,412 @@
     min-width: 14px;
     min-height: 14px;
     margin: -5px;
+}
+
+/* ── Reader Chapters popover ────────────────────────────────────────────── */
+.chapters-menu-btn > button {
+    border-radius: 4px;
+}
+
+.chapters-menu-btn > button:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.chapters-menu-btn > button:checked,
+.chapters-menu-btn > button:active {
+    background-color: rgba(255, 255, 255, 0.1);
+}
+
+popover.chapters-popover > contents {
+    background-color: #121317;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    padding: 0;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.chapters-panel {
+    background-color: transparent;
+}
+
+.chapters-header {
+    padding: 10px 12px 6px 12px;
+}
+
+.chapters-header-title {
+    color: #e4e6ec;
+    font-weight: 600;
+    font-size: 0.92em;
+}
+
+.chapters-header-count {
+    color: #8d93a1;
+    font-size: 0.82em;
+    font-feature-settings: "tnum";
+}
+
+.chapters-search-wrap {
+    padding: 0 8px 8px 8px;
+}
+
+.chapters-search {
+    min-height: 32px;
+    border-radius: 4px;
+    background-color: #20232b;
+    border: 1px solid transparent;
+    box-shadow: none;
+    color: #e4e6ec;
+    padding: 0 8px;
+}
+
+.chapters-search:focus-within {
+    border-color: rgba(223, 139, 87, 0.5);
+    box-shadow: none;
+}
+
+.chapters-search image {
+    color: #8d93a1;
+}
+
+list.chapters-list {
+    background-color: transparent;
+    padding: 0 6px 6px 6px;
+}
+
+list.chapters-list > row.chapters-row {
+    min-height: 36px;
+    border-radius: 4px;
+    margin: 1px 0;
+    padding: 0;
+    background-color: transparent;
+}
+
+list.chapters-list > row.chapters-row:hover {
+    background-color: #181a20;
+}
+
+list.chapters-list > row.chapters-row-current {
+    background-color: #20232b;
+}
+
+list.chapters-list > row.chapters-row-current:hover {
+    background-color: #292d37;
+}
+
+.chapters-row-bar {
+    border-radius: 2px;
+    background-color: transparent;
+}
+
+.chapters-row-bar-active {
+    background-color: #df8b57;
+}
+
+.chapters-row-title {
+    color: #e4e6ec;
+    font-weight: 500;
+    font-feature-settings: "tnum";
+}
+
+row.chapters-row-current .chapters-row-title {
+    color: #e4e6ec;
+    font-weight: 600;
+}
+
+row.chapters-row-read .chapters-row-title {
+    color: rgba(228, 230, 236, 0.42);
+}
+
+.chapters-row-bookmark {
+    color: #d4a054;
+}
+
+.chapters-current-tag {
+    background-color: rgba(223, 139, 87, 0.14);
+    color: #df8b57;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 0.72em;
+    font-weight: 600;
+}
+
+.chapters-row-read-icon {
+    color: rgba(228, 230, 236, 0.38);
+}
+
+.chapters-empty {
+    color: #8d93a1;
+    font-size: 0.88em;
+    padding: 28px 12px;
+}
+
+/* ── Library category tabs ──────────────────────────────────────────────── */
+togglebutton.kk-cat-tab {
+    min-height: 28px;
+    padding: 2px 10px;
+    border-radius: 4px;
+    font-size: 0.85em;
+    font-weight: 500;
+    font-feature-settings: "tnum";
+    border: 1px solid transparent;
+    box-shadow: none;
+    background-color: alpha(@window_fg_color, 0.055);
+}
+
+window.kk-dark togglebutton.kk-cat-tab {
+    background-color: #181a20;
+    color: #8d93a1;
+}
+
+window.kk-dark togglebutton.kk-cat-tab:hover {
+    background-color: #20232b;
+    color: #e4e6ec;
+}
+
+window.kk-dark togglebutton.kk-cat-tab:checked {
+    background-color: rgba(223, 139, 87, 0.16);
+    border-color: rgba(223, 139, 87, 0.45);
+    color: #df8b57;
+    font-weight: 600;
+}
+
+/* ── Details spotlight header ───────────────────────────────────────────── */
+.kk-spotlight {
+    background-color: alpha(@window_fg_color, 0.045);
+    border-radius: 4px;
+}
+
+window.kk-dark .kk-spotlight {
+    background-color: #181a20;
+}
+
+.kk-spotlight-backdrop {
+    filter: blur(22px);
+    opacity: 0.22;
+}
+
+.kk-spotlight-scrim {
+    background-image: linear-gradient(
+        180deg,
+        rgba(18, 19, 23, 0.58) 0%,
+        rgba(18, 19, 23, 0.82) 60%,
+        rgba(18, 19, 23, 0.94) 100%
+    );
+}
+
+window:not(.kk-dark) .kk-spotlight-scrim {
+    background-image: linear-gradient(
+        180deg,
+        alpha(@window_bg_color, 0.78) 0%,
+        alpha(@window_bg_color, 0.92) 100%
+    );
+}
+
+.kk-spotlight-hero {
+    padding: 16px;
+}
+
+.kk-spotlight-cover {
+    border-radius: 4px;
+    background-color: alpha(@window_fg_color, 0.08);
+    min-width: 112px;
+}
+
+window.kk-dark .kk-spotlight-cover {
+    background-color: #181a20;
+}
+
+.kk-spotlight-title {
+    font-size: 25px;
+    font-weight: 700;
+    line-height: 1.15;
+}
+
+window.kk-dark .kk-spotlight-title {
+    color: #e4e6ec;
+}
+
+.kk-spotlight-meta {
+    font-size: 0.88em;
+    color: alpha(@window_fg_color, 0.65);
+}
+
+window.kk-dark .kk-spotlight-meta {
+    color: #8d93a1;
+}
+
+.kk-spotlight-author {
+    font-size: 0.86em;
+    color: alpha(@window_fg_color, 0.78);
+}
+
+window.kk-dark .kk-spotlight-author {
+    color: #b7bcc8;
+}
+
+button.kk-secondary-btn,
+menubutton.kk-secondary-btn > button {
+    border-radius: 4px;
+    border: none;
+    box-shadow: none;
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+window.kk-dark button.kk-secondary-btn,
+window.kk-dark menubutton.kk-secondary-btn > button {
+    background-color: #20232b;
+    color: #e4e6ec;
+}
+
+window.kk-dark button.kk-secondary-btn:hover,
+window.kk-dark menubutton.kk-secondary-btn > button:hover {
+    background-color: #292d37;
+}
+
+/* ── Details uniform chapter rows ───────────────────────────────────────── */
+list.kk-chapter-list {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+list.kk-chapter-list > row.kk-chapter-row {
+    min-height: 44px;
+    padding: 0;
+    margin: 2px 0;
+    border-radius: 4px;
+    border: none;
+    box-shadow: none;
+    background-color: alpha(@window_fg_color, 0.045);
+}
+
+window.kk-dark list.kk-chapter-list > row.kk-chapter-row {
+    background-color: #181a20;
+    color: #e4e6ec;
+}
+
+list.kk-chapter-list > row.kk-chapter-row:hover {
+    background-color: alpha(@window_fg_color, 0.075);
+}
+
+window.kk-dark list.kk-chapter-list > row.kk-chapter-row:hover {
+    background-color: #20232b;
+}
+
+.kk-chapter-bar {
+    min-width: 3px;
+    min-height: 20px;
+    border-radius: 2px;
+    background-color: transparent;
+}
+
+.kk-chapter-bar-active {
+    background-color: #df8b57;
+}
+
+.kk-chapter-title {
+    font-weight: 500;
+    font-feature-settings: "tnum";
+}
+
+window.kk-dark .kk-chapter-title {
+    color: #e4e6ec;
+}
+
+row.kk-chapter-row-read .kk-chapter-title {
+    color: alpha(@window_fg_color, 0.45);
+}
+
+window.kk-dark row.kk-chapter-row-read .kk-chapter-title {
+    color: rgba(228, 230, 236, 0.42);
+}
+
+.kk-chapter-sub {
+    font-size: 0.78em;
+    font-feature-settings: "tnum";
+    color: alpha(@window_fg_color, 0.62);
+}
+
+window.kk-dark .kk-chapter-sub {
+    color: #8d93a1;
+}
+
+window.kk-dark row.kk-chapter-row-read .kk-chapter-sub {
+    color: rgba(228, 230, 236, 0.32);
+}
+
+button.kk-chapter-bookmark,
+button.kk-chapter-dl,
+button.kk-chapter-read-btn,
+menubutton.kk-chapter-more > button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0 4px;
+    border-radius: 4px;
+}
+
+window.kk-dark button.kk-chapter-bookmark {
+    color: #8d93a1;
+}
+
+button.kk-chapter-bookmark.is-bookmarked,
+window.kk-dark button.kk-chapter-bookmark.is-bookmarked {
+    color: #d4a054;
+}
+
+window.kk-dark button.kk-chapter-dl {
+    color: #8d93a1;
+}
+
+button.kk-chapter-dl.is-downloaded,
+window.kk-dark button.kk-chapter-dl.is-downloaded {
+    color: #5fb39b;
+}
+
+button.kk-chapter-dl.is-active,
+window.kk-dark button.kk-chapter-dl.is-active {
+    color: #df8b57;
+}
+
+button.kk-chapter-dl.is-failed,
+window.kk-dark button.kk-chapter-dl.is-failed {
+    color: #c96b5e;
+}
+
+window.kk-dark button.kk-chapter-read-btn {
+    color: #8d93a1;
+}
+
+window.kk-dark button.kk-chapter-read-btn.is-read {
+    color: rgba(228, 230, 236, 0.42);
+}
+
+/* ── Reader chrome harmonization ────────────────────────────────────────── */
+window.kk-dark .reader-bottom-bar {
+    background-color: #121317;
+    color: #e4e6ec;
+}
+
+window.kk-dark .reader-scrubber highlight {
+    background-color: #df8b57;
+}
+
+window.kk-dark .reader-scrubber trough {
+    background-color: #20232b;
+    border-radius: 2px;
+}
+
+window.kk-dark .reader-scrubber slider {
+    background-color: #df8b57;
+    border-radius: 4px;
+    border: none;
+    box-shadow: none;
+}
+
+window.kk-dark popover.kk-reader-popover > contents {
+    background-color: #181a20;
+    color: #e4e6ec;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }

@@ -26,6 +26,7 @@ pub enum ShortcutAction {
     PrevChapter,
     NextChapter,
     RetranslatePage,
+    RetranslateAll,
     ToggleOverlay,
     ToggleSidebar,
     ToggleFullscreen,
@@ -40,6 +41,7 @@ impl ShortcutAction {
         Self::PrevChapter,
         Self::NextChapter,
         Self::RetranslatePage,
+        Self::RetranslateAll,
         Self::ToggleOverlay,
         Self::ToggleSidebar,
         Self::ToggleFullscreen,
@@ -54,6 +56,7 @@ impl ShortcutAction {
             Self::PrevChapter => "Previous chapter",
             Self::NextChapter => "Next chapter",
             Self::RetranslatePage => "Re-translate current page",
+            Self::RetranslateAll => "Re-translate all pages",
             Self::ToggleOverlay => "Toggle plugin overlay",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleFullscreen => "Toggle fullscreen",
@@ -67,6 +70,9 @@ impl ShortcutAction {
             Self::PrevPage => Some("Left in L→R, next in R→L"),
             Self::NextPage => Some("Right in L→R, previous in R→L"),
             Self::RetranslatePage => Some("Re-runs active translation plugins on visible pages"),
+            Self::RetranslateAll => {
+                Some("Re-runs active translation plugins on every page in the chapter")
+            }
             _ => None,
         }
     }
@@ -79,6 +85,7 @@ impl ShortcutAction {
             Self::PrevChapter => "Shift+Left",
             Self::NextChapter => "Shift+Right",
             Self::RetranslatePage => "r",
+            Self::RetranslateAll => "Shift+r",
             Self::ToggleOverlay => "o",
             Self::ToggleSidebar => "F9",
             Self::ToggleFullscreen => "F11",
@@ -100,6 +107,7 @@ impl ShortcutAction {
             | Self::PrevChapter
             | Self::NextChapter
             | Self::RetranslatePage
+            | Self::RetranslateAll
             | Self::ToggleOverlay
             | Self::CloseReader => ShortcutScope::Reader,
         }
@@ -501,5 +509,30 @@ mod tests {
                 "{key} should not be a function key"
             );
         }
+    }
+
+    #[test]
+    fn retranslate_all_default_and_scope() {
+        let action = ShortcutAction::RetranslateAll;
+        assert_eq!(action.default_str(), "Shift+r");
+        assert_eq!(action.scope(), ShortcutScope::Reader);
+        let combo = action.default_combo();
+        assert_eq!(combo.to_canonical(), "Shift+r");
+        assert_eq!(combo.display_label(), "Shift + R");
+        assert_ne!(combo, ShortcutAction::RetranslatePage.default_combo());
+
+        let overrides = ShortcutOverrides::new();
+        assert_eq!(
+            lookup(&overrides, &combo, ShortcutScope::Reader),
+            Some(action)
+        );
+        assert_eq!(
+            lookup(
+                &overrides,
+                &ShortcutAction::RetranslatePage.default_combo(),
+                ShortcutScope::Reader
+            ),
+            Some(ShortcutAction::RetranslatePage)
+        );
     }
 }

@@ -1,13 +1,12 @@
 //! Library Updates view — checks library entries against loaded sources for new chapters.
 
-use crate::app::{AppCtx, ReaderTarget};
+use crate::app::{AppCtx, ReaderTarget, load_cover_async, relative_time};
 use crate::model::{ChapterItem, MangaItem};
 use crate::sidecar::MangaRef;
 use crate::store;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use libadwaita::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -45,6 +44,7 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
     summary_lbl.set_hexpand(true);
     summary_lbl.set_wrap(true);
     summary_lbl.add_css_class("dim-label");
+    summary_lbl.add_css_class("kk-tnum");
     bar.append(&summary_lbl);
 
     let spinner = gtk4::Spinner::new();
@@ -60,7 +60,7 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
 
     let check_btn = gtk4::Button::builder()
         .label("Check for Updates")
-        .css_classes(["suggested-action"])
+        .css_classes(["kk-cta"])
         .build();
     bar.append(&check_btn);
     root.append(&bar);
@@ -70,7 +70,7 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
         .hexpand(true)
         .build();
     let list_box = gtk4::ListBox::new();
-    list_box.add_css_class("boxed-list");
+    list_box.add_css_class("kk-flat-list");
     list_box.set_selection_mode(gtk4::SelectionMode::None);
     list_box.set_margin_start(16);
     list_box.set_margin_end(16);
@@ -90,15 +90,31 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
     stack.add_named(&empty, Some("empty"));
     root.append(&stack);
 
+    type RowActions = Rc<std::cell::RefCell<Vec<Rc<dyn Fn()>>>>;
+    let row_actions: RowActions = Rc::new(std::cell::RefCell::new(Vec::new()));
+    {
+        let actions_c = Rc::clone(&row_actions);
+        list_box.connect_row_activated(move |_, row| {
+            let idx = row.index();
+            if idx >= 0
+                && let Some(act) = actions_c.borrow().get(idx as usize).cloned()
+            {
+                act();
+            }
+        });
+    }
+
     let render_updates: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
         let list_c = list_box.clone();
         let stack_c = stack.clone();
         let clear_c = clear_btn.clone();
+        let actions_c = Rc::clone(&row_actions);
         Rc::new(move || {
             while let Some(c) = list_c.first_child() {
                 list_c.remove(&c);
             }
+            actions_c.borrow_mut().clear();
             let entries = ctx_c.data.borrow().recent_updates.clone();
             let has_entries = !entries.is_empty();
             clear_c.set_sensitive(has_entries);
@@ -108,15 +124,87 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
             }
             stack_c.set_visible_child_name("list");
 
+            let lib_map: std::collections::HashMap<_, _> = ctx_c
+                .data
+                .borrow()
+                .library
+                .iter()
+                .map(|m| (m.key(), m.clone()))
+                .collect();
+
             for entry in entries {
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&entry.manga_title))
-                    .subtitle(glib::markup_escape_text(&format!(
-                        "{} • {}",
-                        entry.source_name, entry.chapter.name
-                    )))
+                let lb_row = gtk4::ListBoxRow::builder()
                     .activatable(true)
+                    .focusable(true)
                     .build();
+
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                row.set_height_request(56);
+                row.set_margin_start(12);
+                row.set_margin_end(12);
+                row.set_margin_top(6);
+                row.set_margin_bottom(6);
+
+                let thumb_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                thumb_frame.add_css_class("manga-cover-frame");
+                thumb_frame.set_overflow(gtk4::Overflow::Hidden);
+                thumb_frame.set_size_request(30, 44);
+                thumb_frame.set_halign(gtk4::Align::Center);
+                thumb_frame.set_valign(gtk4::Align::Center);
+                let thumb_pic = gtk4::Picture::new();
+                thumb_pic.set_content_fit(gtk4::ContentFit::Cover);
+                thumb_pic.set_can_shrink(true);
+                thumb_pic.set_size_request(30, 44);
+                thumb_pic.add_css_class("manga-cover");
+                let thumb_clamp_v = adw::Clamp::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .maximum_size(44)
+                    .tightening_threshold(44)
+                    .child(&thumb_pic)
+                    .build();
+                let thumb_clamp_h = adw::Clamp::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .maximum_size(30)
+                    .tightening_threshold(30)
+                    .child(&thumb_clamp_v)
+                    .build();
+                thumb_frame.append(&thumb_clamp_h);
+                if let Some(manga) = lib_map.get(&entry.manga_key) {
+                    load_cover_async(&ctx_c, manga, &thumb_pic);
+                }
+                row.append(&thumb_frame);
+
+                let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                text_col.set_hexpand(true);
+                text_col.set_valign(gtk4::Align::Center);
+
+                let title_lbl = gtk4::Label::new(Some(&entry.manga_title));
+                title_lbl.set_xalign(0.0);
+                title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                title_lbl.add_css_class("heading");
+                text_col.append(&title_lbl);
+
+                let sub_lbl = gtk4::Label::new(Some(&format!(
+                    "{} • {}",
+                    entry.source_name, entry.chapter.name
+                )));
+                sub_lbl.set_xalign(0.0);
+                sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                sub_lbl.add_css_class("dim-label");
+                sub_lbl.add_css_class("caption");
+                sub_lbl.add_css_class("kk-tnum");
+                text_col.append(&sub_lbl);
+                row.append(&text_col);
+
+                let ago = relative_time(entry.found_at_ms);
+                if !ago.is_empty() {
+                    let time_lbl = gtk4::Label::new(Some(&ago));
+                    time_lbl.add_css_class("dim-label");
+                    time_lbl.add_css_class("caption");
+                    time_lbl.add_css_class("kk-tnum");
+                    time_lbl.set_valign(gtk4::Align::Center);
+                    row.append(&time_lbl);
+                }
 
                 let details_btn = gtk4::Button::with_label("Details");
                 details_btn.add_css_class("flat");
@@ -139,9 +227,9 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
                         }
                     });
                 }
-                row.add_suffix(&details_btn);
+                row.append(&details_btn);
 
-                let read_action = {
+                let read_action: Rc<dyn Fn()> = {
                     let ctx_r = ctx_c.clone();
                     let entry_r = entry.clone();
                     Rc::new(move || {
@@ -181,21 +269,21 @@ pub fn build_updates_view(ctx: &AppCtx) -> UpdatesView {
                         });
                     })
                 };
-                {
-                    let act = Rc::clone(&read_action);
-                    row.connect_activated(move |_| act());
-                }
+                actions_c.borrow_mut().push(Rc::clone(&read_action));
+
                 let read_btn = gtk4::Button::builder()
                     .label("Read")
-                    .css_classes(["suggested-action"])
+                    .css_classes(["kk-raised"])
                     .valign(gtk4::Align::Center)
                     .build();
                 {
                     let act = Rc::clone(&read_action);
                     read_btn.connect_clicked(move |_| act());
                 }
-                row.add_suffix(&read_btn);
-                list_c.append(&row);
+                row.append(&read_btn);
+
+                lb_row.set_child(Some(&row));
+                list_c.append(&lb_row);
             }
         })
     };

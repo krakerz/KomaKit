@@ -7,7 +7,8 @@ use crate::app::{AppCtx, spawn_bg};
 use crate::model::{
     ChapterItem, MangaItem, NormalizedRect, NullableWireResult, OverlayBox, OverlayResult,
     PageItem, PageTransformResult, PluginContentType, PluginInfo, PluginPageContext,
-    PluginSessionContext, ReaderAction, ReaderActionKind, ReaderRenderConfig, ReadingSessionEvent,
+    PluginSessionContext, PluginSettingsPayload, ReaderAction, ReaderActionKind,
+    ReaderRenderConfig, ReadingSessionEvent, SettingItem, SettingValue,
 };
 use crate::sidecar::{
     CancelToken, PLUGIN_ERR_BAD_ARGS, PLUGIN_ERR_CANCELLED, PLUGIN_ERR_FORBIDDEN,
@@ -304,6 +305,10 @@ impl OverlayLruCache {
         Some(out)
     }
 
+    pub fn contains_key(&self, key: &LruKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
     pub fn replace_box(&mut self, key: &LruKey, box_index: usize, updated: OverlayBox) -> bool {
         let Some((boxes, _)) = self.entries.get_mut(key) else {
             return false;
@@ -464,6 +469,65 @@ fn ordered_retranslate_indices(total: usize, visible: &[usize]) -> Vec<usize> {
     ordered
 }
 
+fn is_prefetch_chapter_enabled(payload: &PluginSettingsPayload) -> bool {
+    let Some(default_val) = payload.schema.items.iter().find_map(|item| match item {
+        SettingItem::Toggle { key, default, .. } if key == "prefetch_chapter" => Some(*default),
+        _ => None,
+    }) else {
+        return false;
+    };
+    match payload.values.get("prefetch_chapter") {
+        Some(SettingValue::Bool { value }) => *value,
+        _ => default_val,
+    }
+}
+
+fn ordered_prefetch_indices(
+    total: usize,
+    visible: &[usize],
+    uncached: &HashSet<usize>,
+) -> Vec<usize> {
+    let mut ordered = Vec::with_capacity(uncached.len());
+    let mut seen = HashSet::with_capacity(uncached.len());
+    let mut first_visible = None;
+    let mut last_visible = None;
+
+    for &idx in visible {
+        if idx < total {
+            first_visible = Some(first_visible.map_or(idx, |f: usize| f.min(idx)));
+            last_visible = Some(last_visible.map_or(idx, |l: usize| l.max(idx)));
+            if uncached.contains(&idx) && seen.insert(idx) {
+                ordered.push(idx);
+            }
+        }
+    }
+
+    if let (Some(first), Some(last)) = (first_visible, last_visible) {
+        for idx in (last + 1)..total {
+            if uncached.contains(&idx) && seen.insert(idx) {
+                ordered.push(idx);
+            }
+        }
+        for idx in 0..first {
+            if uncached.contains(&idx) && seen.insert(idx) {
+                ordered.push(idx);
+            }
+        }
+        for idx in first..=last {
+            if uncached.contains(&idx) && seen.insert(idx) {
+                ordered.push(idx);
+            }
+        }
+    } else {
+        for idx in 0..total {
+            if uncached.contains(&idx) && seen.insert(idx) {
+                ordered.push(idx);
+            }
+        }
+    }
+    ordered
+}
+
 fn should_retry_overlay_error(err: &anyhow::Error) -> bool {
     if let Some(rpc) = err.downcast_ref::<PluginRpcError>()
         && matches!(
@@ -569,6 +633,19 @@ impl OverlayScheduler {
             st.queue.push_back(job);
         }
         cv.notify_all();
+    }
+
+    fn promote_visible(&self, pkg: &str, chapter_id: i64, page_index: usize) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().expect("scheduler lock poisoned");
+        if let Some(pos) = st.queue.iter().position(|j| {
+            j.package_name == pkg && j.chapter_id == chapter_id && j.page_index == page_index
+        }) && let Some(mut job) = st.queue.remove(pos)
+        {
+            job.visible = true;
+            st.queue.push_front(job);
+            cv.notify_all();
+        }
     }
 
     fn cancel_plugin(&self, sidecar: &SidecarClient, pkg: &str) {
@@ -891,6 +968,8 @@ pub(super) struct ReaderPluginCoordinator {
     session_open: Cell<bool>,
     discovery_gen: Cell<u64>,
     overlay_plugins: RefCell<Vec<PluginInfo>>,
+    prefetch_chapter_plugins: RefCell<HashSet<String>>,
+    active_prefetch_chapter_id: Cell<i64>,
     session_plugins: RefCell<Vec<String>>,
     render_plugins: RefCell<Vec<String>>,
     render_config: RefCell<Option<ReaderRenderConfig>>,
@@ -933,6 +1012,8 @@ impl ReaderPluginCoordinator {
             session_open: Cell::new(false),
             discovery_gen: Cell::new(0),
             overlay_plugins: RefCell::new(Vec::new()),
+            prefetch_chapter_plugins: RefCell::new(HashSet::new()),
+            active_prefetch_chapter_id: Cell::new(0),
             session_plugins: RefCell::new(Vec::new()),
             render_plugins: RefCell::new(Vec::new()),
             render_config: RefCell::new(None),
@@ -1008,6 +1089,7 @@ impl ReaderPluginCoordinator {
         let manga_key = self.manga.key();
         let ch_id = synthetic_chapter_id(&manga_key, &chapter.url);
         self.current_chapter_id.set(ch_id);
+        self.active_prefetch_chapter_id.set(0);
         self.current_pages.replace(pages.to_vec());
         self.page_states.borrow_mut().clear();
         self.page_meta.borrow_mut().clear();
@@ -1102,6 +1184,7 @@ impl ReaderPluginCoordinator {
         let weak = Rc::downgrade(self);
         struct DiscoveryResult {
             overlays: Vec<PluginInfo>,
+            prefetch_chapter_plugins: HashSet<String>,
             sessions: Vec<String>,
             renders: Vec<String>,
             render_cfg: Option<ReaderRenderConfig>,
@@ -1117,6 +1200,7 @@ impl ReaderPluginCoordinator {
                     })
                     .collect();
                 let mut overlays = Vec::new();
+                let mut prefetch_chapter_plugins = HashSet::new();
                 let mut sessions = Vec::new();
                 let mut renders = Vec::new();
                 let mut actions = Vec::new();
@@ -1125,6 +1209,24 @@ impl ReaderPluginCoordinator {
 
                 for p in active {
                     if p.has_capability(CAP_OVERLAY) {
+                        match sc.plugin_settings_schema(&p.package_name) {
+                            Ok(payload) => {
+                                let enabled = is_prefetch_chapter_enabled(&payload);
+                                tracing::info!(
+                                    "discover_plugins: {} prefetch_chapter={enabled}",
+                                    p.package_name
+                                );
+                                if enabled {
+                                    prefetch_chapter_plugins.insert(p.package_name.clone());
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    "discover_plugins: failed to load settings schema for {}: {err:#}",
+                                    p.package_name
+                                );
+                            }
+                        }
                         overlays.push(p.clone());
                     }
                     if p.has_capability(CAP_SESSION) {
@@ -1167,6 +1269,7 @@ impl ReaderPluginCoordinator {
                 }
                 Ok(DiscoveryResult {
                     overlays,
+                    prefetch_chapter_plugins,
                     sessions,
                     renders,
                     render_cfg,
@@ -1182,6 +1285,7 @@ impl ReaderPluginCoordinator {
                 }
                 let Ok(DiscoveryResult {
                     overlays,
+                    prefetch_chapter_plugins,
                     sessions,
                     renders,
                     render_cfg,
@@ -1192,6 +1296,9 @@ impl ReaderPluginCoordinator {
                 };
                 let prev_render = coord.render_config.replace(render_cfg.clone());
                 coord.overlay_plugins.replace(overlays);
+                coord
+                    .prefetch_chapter_plugins
+                    .replace(prefetch_chapter_plugins);
                 coord.session_plugins.replace(sessions);
                 coord.render_plugins.replace(renders);
                 coord.actions.replace(actions);
@@ -1204,6 +1311,7 @@ impl ReaderPluginCoordinator {
                     cb();
                 }
                 coord.request_visible_pages(false);
+                coord.start_chapter_prefetch();
             },
         );
     }
@@ -1283,6 +1391,8 @@ impl ReaderPluginCoordinator {
                                     .borrow_mut()
                                     .remove(&entry.plugin.package_name);
                                 coord.request_visible_pages(false);
+                                coord.active_prefetch_chapter_id.set(0);
+                                coord.start_chapter_prefetch();
                             }
                         },
                     );
@@ -1408,6 +1518,8 @@ impl ReaderPluginCoordinator {
                                             coord.suppressed_plugins.borrow_mut().remove(&pkg_done);
                                             if is_ov {
                                                 coord.request_visible_pages(false);
+                                                coord.active_prefetch_chapter_id.set(0);
+                                                coord.start_chapter_prefetch();
                                             }
                                         }
                                         Err(err) => {
@@ -1605,7 +1717,111 @@ impl ReaderPluginCoordinator {
         if to_resolve.is_empty() {
             return;
         }
+        self.resolve_and_request_pages(to_resolve, total, true);
+    }
 
+    fn start_chapter_prefetch(self: &Rc<Self>) {
+        let ch_id = self.current_chapter_id.get();
+        let pages = self.current_pages.borrow().clone();
+        if pages.is_empty() {
+            tracing::info!("chapter-prefetch: skipped (no pages loaded, ch_id={ch_id})");
+            return;
+        }
+        if self.active_prefetch_chapter_id.get() == ch_id {
+            tracing::info!("chapter-prefetch: skipped (already active for ch_id={ch_id})");
+            return;
+        }
+        let prefetch_pkgs: Vec<String> = {
+            let suppressed = self.suppressed_plugins.borrow();
+            let prefetch_enabled = self.prefetch_chapter_plugins.borrow();
+            self.overlay_plugins
+                .borrow()
+                .iter()
+                .filter(|p| {
+                    !suppressed.contains(&p.package_name)
+                        && prefetch_enabled.contains(&p.package_name)
+                })
+                .map(|p| p.package_name.clone())
+                .collect()
+        };
+        if prefetch_pkgs.is_empty() {
+            tracing::info!(
+                "chapter-prefetch: skipped (no active enabled plugins, ch_id={ch_id}, overlays={}, prefetch_enabled={}, suppressed={})",
+                self.overlay_plugins.borrow().len(),
+                self.prefetch_chapter_plugins.borrow().len(),
+                self.suppressed_plugins.borrow().len(),
+            );
+            return;
+        }
+        self.active_prefetch_chapter_id.set(ch_id);
+
+        let total = pages.len();
+        let uncached: HashSet<usize> = {
+            let lru = self.lru.lock().expect("lru poisoned");
+            (0..total)
+                .filter(|&idx| {
+                    prefetch_pkgs.iter().any(|pkg| {
+                        let key = (pkg.clone(), ch_id, idx);
+                        !lru.contains_key(&key)
+                    })
+                })
+                .collect()
+        };
+        if uncached.is_empty() {
+            tracing::info!(
+                "chapter-prefetch: skipped (all {total} pages already cached, ch_id={ch_id})"
+            );
+            return;
+        }
+
+        let visible: Vec<usize> = self
+            .visible_pages
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|&idx| idx < total)
+            .collect();
+        let ordered = ordered_prefetch_indices(total, &visible, &uncached);
+        if ordered.is_empty() {
+            return;
+        }
+        let visible_set: HashSet<usize> = visible.into_iter().collect();
+
+        tracing::info!(
+            "chapter-prefetch: starting ch_id={ch_id} plugins={prefetch_pkgs:?} queued={}/{}",
+            ordered.len(),
+            total
+        );
+
+        if self.retranslate_batch_total.get() == 0 {
+            let mut rem = self.retranslate_batch_remaining.borrow_mut();
+            rem.clear();
+            rem.extend(ordered.iter().copied());
+            self.retranslate_batch_total.set(ordered.len());
+            self.prefetch_progress.set((0, ordered.len()));
+            self.redraw_all_pages();
+        }
+
+        let mut to_resolve = Vec::new();
+        for idx in ordered {
+            let is_visible = visible_set.contains(&idx);
+            if self.page_meta.borrow().contains_key(&idx) {
+                self.request_page_for_active_plugins(idx, is_visible, false);
+            } else {
+                to_resolve.push((idx, pages[idx].clone(), is_visible));
+            }
+        }
+        if !to_resolve.is_empty() {
+            self.resolve_and_request_pages(to_resolve, total, false);
+        }
+    }
+
+    fn resolve_and_request_pages(
+        self: &Rc<Self>,
+        to_resolve: Vec<(usize, PageItem, bool)>,
+        total: usize,
+        force_refresh: bool,
+    ) {
         let Some(source) = self.page_source.borrow().clone() else {
             for (idx, _, _) in to_resolve {
                 self.mark_batch_page_finished(idx);
@@ -1671,7 +1887,7 @@ impl ReaderPluginCoordinator {
                                 );
                             }
                         }
-                        coord.request_page_for_active_plugins(idx, is_visible, true);
+                        coord.request_page_for_active_plugins(idx, is_visible, force_refresh);
                     }
                     Ok(ResolveOutcome::Failed { idx }) => {
                         coord.mark_batch_page_finished(idx);
@@ -1682,6 +1898,11 @@ impl ReaderPluginCoordinator {
             }
         });
 
+        let label = if force_refresh {
+            "retranslate-all"
+        } else {
+            "chapter-prefetch"
+        };
         std::thread::spawn(move || {
             for (idx, page, is_visible) in to_resolve {
                 if ch_token.is_cancelled() {
@@ -1708,10 +1929,7 @@ impl ReaderPluginCoordinator {
                         }
                     }
                     Err(err) => {
-                        tracing::warn!(
-                            "retranslate-all: failed to resolve page {}: {err:#}",
-                            idx + 1
-                        );
+                        tracing::warn!("{label}: failed to resolve page {}: {err:#}", idx + 1);
                         if tx.send(ResolveOutcome::Failed { idx }).is_err() {
                             break;
                         }
@@ -1732,6 +1950,8 @@ impl ReaderPluginCoordinator {
                 self.prefetch_progress
                     .set((total.saturating_sub(rem.len()), total));
             }
+            drop(rem);
+            self.redraw_all_pages();
         }
     }
 
@@ -1919,6 +2139,9 @@ impl ReaderPluginCoordinator {
                     self.page_states.borrow().get(&key),
                     Some(PageStatus::Processing)
                 ) {
+                    if visible {
+                        self.scheduler.promote_visible(&pkg, ch_id, page_index);
+                    }
                     continue;
                 }
             }
@@ -2119,20 +2342,21 @@ impl ReaderPluginCoordinator {
         }
 
         // Top-right status indicator inside img_rect.
+        let (prefetch_done, prefetch_total) = self.prefetch_progress.get();
+        let prefetch_active = prefetch_total > 0 && prefetch_done < prefetch_total;
         let mut failed_dot_center = None;
-        if img_rect.w >= 48.0 && (any_processing || (any_failed && !any_boxes)) {
+        if img_rect.w >= 48.0 && (any_processing || prefetch_active || (any_failed && !any_boxes)) {
             let cx = img_rect.x + img_rect.w - 16.0;
             let cy = img_rect.y + 16.0;
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.45);
             cr.arc(cx, cy, 10.0, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
-            if any_processing {
+            if any_processing || prefetch_active {
                 cr.set_source_rgb(0.494, 0.784, 0.890); // #7EC8E3
                 cr.arc(cx, cy, 4.5, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
-                let (done, total) = self.prefetch_progress.get();
-                let frac = if total > 0 {
-                    (done as f64 / total as f64).clamp(0.15, 1.0)
+                let frac = if prefetch_total > 0 {
+                    (prefetch_done as f64 / prefetch_total as f64).clamp(0.15, 1.0)
                 } else {
                     0.75
                 };
@@ -2243,7 +2467,7 @@ impl ReaderPluginCoordinator {
             .build();
         let orig_card = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
+            .css_classes(["kk-flat-list"])
             .build();
         orig_card.append(&orig_lbl);
         orig_group.add(&orig_card);
@@ -2284,14 +2508,14 @@ impl ReaderPluginCoordinator {
             .build();
         let trans_card = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
+            .css_classes(["kk-flat-list"])
             .build();
         trans_card.append(&trans_lbl);
         trans_group.add(&trans_card);
         content.append(&trans_group);
 
         let retranslate_btn = gtk4::Button::builder()
-            .css_classes(["suggested-action"])
+            .css_classes(["kk-cta"])
             .halign(gtk4::Align::End)
             .build();
         let btn_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -2800,6 +3024,73 @@ mod tests {
         );
         assert_eq!(ordered_retranslate_indices(0, &[0, 1]), Vec::<usize>::new());
         assert_eq!(ordered_retranslate_indices(3, &[]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn ordered_prefetch_indices_orders_visible_then_after_then_before() {
+        let uncached: HashSet<usize> = [0, 1, 2, 4, 5, 6].into_iter().collect();
+        assert_eq!(
+            ordered_prefetch_indices(7, &[2, 3], &uncached),
+            vec![2, 4, 5, 6, 0, 1]
+        );
+        let uncached_gap: HashSet<usize> = [0, 2, 4, 6].into_iter().collect();
+        assert_eq!(
+            ordered_prefetch_indices(7, &[1, 3], &uncached_gap),
+            vec![4, 6, 0, 2]
+        );
+        assert_eq!(
+            ordered_prefetch_indices(4, &[], &[1, 3].into_iter().collect()),
+            vec![1, 3]
+        );
+    }
+
+    #[test]
+    fn is_prefetch_chapter_enabled_respects_default_and_override() {
+        let mut payload = PluginSettingsPayload::default();
+        assert!(!is_prefetch_chapter_enabled(&payload));
+
+        payload.schema.items.push(SettingItem::Toggle {
+            key: "prefetch_chapter".into(),
+            title: "Translate whole chapter".into(),
+            summary: None,
+            default: true,
+        });
+        assert!(is_prefetch_chapter_enabled(&payload));
+
+        payload.values.insert(
+            "prefetch_chapter".into(),
+            SettingValue::Bool { value: false },
+        );
+        assert!(!is_prefetch_chapter_enabled(&payload));
+
+        payload.values.insert(
+            "prefetch_chapter".into(),
+            SettingValue::Bool { value: true },
+        );
+        assert!(is_prefetch_chapter_enabled(&payload));
+    }
+
+    #[test]
+    fn fukidashi_settings_schema_json_enables_prefetch_chapter() {
+        let json = r#"{
+            "schema": {
+                "items": [
+                    { "type": "header", "title": "Server" },
+                    { "type": "text", "key": "server_url", "title": "Server address", "summary": "Where your server runs" },
+                    { "type": "choice", "key": "look", "title": "Look", "options": [{"value":"server","label":"Server typeset"}], "default": "server" },
+                    { "type": "toggle", "key": "clean_patches", "title": "Use cleaned backgrounds", "default": true },
+                    { "type": "toggle", "key": "prefetch_chapter", "title": "Prefetch whole chapter", "default": false }
+                ]
+            },
+            "values": {
+                "server_url": { "type": "str", "value": "http://localhost:8790" },
+                "look": { "type": "str", "value": "server" },
+                "prefetch_chapter": { "type": "bool", "value": true }
+            }
+        }"#;
+        let payload: PluginSettingsPayload =
+            serde_json::from_str(json).expect("deserialize fukidashi settings schema");
+        assert!(is_prefetch_chapter_enabled(&payload));
     }
 
     #[test]

@@ -594,12 +594,18 @@ pub struct AppPrefs {
     pub last_library_update_ms: u64,
     #[serde(default)]
     pub default_category_id: Option<u64>,
+    #[serde(default)]
+    pub hide_default_category: bool,
     #[serde(default = "default_true")]
     pub show_nsfw_in_repos: bool,
     #[serde(default)]
     pub show_plugin_overlay_borders: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_start: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_extension_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_plugin_updates: bool,
     #[serde(default)]
     pub sidecar_cmd: Option<String>,
     #[serde(default)]
@@ -638,9 +644,12 @@ impl Default for AppPrefs {
             library_auto_update: LibraryAutoUpdate::Off,
             last_library_update_ms: 0,
             default_category_id: None,
+            hide_default_category: false,
             show_nsfw_in_repos: true,
             show_plugin_overlay_borders: false,
             check_updates_on_start: true,
+            auto_check_extension_updates: true,
+            auto_check_plugin_updates: true,
             sidecar_cmd: None,
             spike_apks_dir: None,
             shortcuts: BTreeMap::new(),

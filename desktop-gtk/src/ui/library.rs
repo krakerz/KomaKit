@@ -118,7 +118,7 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
         .build();
     let browse_btn = gtk4::Button::builder()
         .label("Open Browse")
-        .css_classes(["suggested-action", "pill"])
+        .css_classes(["suggested-action", "kk-cta"])
         .halign(gtk4::Align::Center)
         .build();
     let ctx_browse = ctx.clone();
@@ -133,7 +133,7 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
         .build();
     let reset_filters_btn = gtk4::Button::builder()
         .label("Reset Filters")
-        .css_classes(["suggested-action", "pill"])
+        .css_classes(["suggested-action", "kk-cta"])
         .halign(gtk4::Align::Center)
         .build();
     no_matches.set_child(Some(&reset_filters_btn));
@@ -153,6 +153,7 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
     let bulk_top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let bulk_count_lbl = gtk4::Label::new(Some("0 selected"));
     bulk_count_lbl.add_css_class("heading");
+    bulk_count_lbl.add_css_class("kk-tnum");
     bulk_count_lbl.set_xalign(0.0);
     bulk_count_lbl.set_hexpand(true);
     bulk_top.append(&bulk_count_lbl);
@@ -236,7 +237,12 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
             cat_bar_r.remove(&child);
         }
         let data = ctx_r.data.borrow();
-        let active_cat = selected_cat_r.get();
+        let hide_default = data.prefs.hide_default_category;
+        let mut active_cat = selected_cat_r.get();
+        if hide_default && active_cat == Some(0) {
+            selected_cat_r.set(None);
+            active_cat = None;
+        }
         let total_library_len = data.library.len();
         let filter = data.prefs.library_filter;
 
@@ -263,10 +269,8 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
         let make_chip = |label: String, value: Option<u64>| {
             let btn = gtk4::ToggleButton::with_label(&label);
             btn.set_active(active_cat == value);
-            if active_cat == value {
-                btn.add_css_class("suggested-action");
-            }
-            btn.add_css_class("pill");
+            btn.add_css_class("kk-cat-tab");
+            btn.add_css_class("kk-tnum");
             let sel = Rc::clone(&selected_cat_r);
             let r = Rc::clone(&refresh_self);
             btn.connect_clicked(move |_| {
@@ -279,12 +283,14 @@ pub fn build_library_view(ctx: &AppCtx) -> LibraryView {
         };
 
         cat_bar_r.append(&make_chip(format!("All ({total_library_len})"), None));
-        let uncat_count = data
-            .library
-            .iter()
-            .filter(|m| m.category_ids.is_empty())
-            .count();
-        cat_bar_r.append(&make_chip(format!("Default ({uncat_count})"), Some(0)));
+        if !hide_default {
+            let uncat_count = data
+                .library
+                .iter()
+                .filter(|m| m.category_ids.is_empty())
+                .count();
+            cat_bar_r.append(&make_chip(format!("Default ({uncat_count})"), Some(0)));
+        }
         for cat in &data.categories {
             let count = data
                 .library

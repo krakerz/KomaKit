@@ -96,7 +96,7 @@ fn adaptive_bin(
     tv: &adw::ToolbarView,
     header: &adw::HeaderBar,
     dropdowns: &gtk4::Box,
-    plugin_bar: &gtk4::Box,
+    (chapters_btn, plugin_bar): (&gtk4::MenuButton, &gtk4::Box),
     second_bar: &gtk4::Box,
     bottom: &gtk4::Box,
     (page_lbl, narrow_page_lbl): (&gtk4::Label, &gtk4::Label),
@@ -108,6 +108,7 @@ fn adaptive_bin(
     let apply = {
         let header = header.clone();
         let dropdowns = dropdowns.clone();
+        let chapters_btn = chapters_btn.clone();
         let plugin_bar = plugin_bar.clone();
         let second_bar = second_bar.clone();
         let bottom = bottom.clone();
@@ -126,7 +127,7 @@ fn adaptive_bin(
                 second_bar.prepend(&plugin_bar);
             } else if plugin_bar.parent().as_ref() == Some(second_bar.upcast_ref()) {
                 second_bar.remove(&plugin_bar);
-                dropdowns.prepend(&plugin_bar);
+                dropdowns.insert_child_after(&plugin_bar, Some(&chapters_btn));
             }
             second_bar.set_visible(narrow);
             narrow_page_lbl.set_visible(narrow);
@@ -168,6 +169,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     tv.set_hexpand(true);
 
     let header = adw::HeaderBar::new();
+    header.add_css_class("kk-headerbar");
     // In the collapsed layout it would add a second way back to the sidebar.
     header.set_show_back_button(false);
     header.set_show_start_title_buttons(false);
@@ -201,14 +203,16 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     title_box.append(&ch_lbl);
     header.pack_start(&title_box);
     let chapters_popover = gtk4::Popover::new();
+    chapters_popover.set_has_arrow(false);
+    chapters_popover.set_offset(0, 4);
+    chapters_popover.add_css_class("chapters-popover");
     let chapters_btn = gtk4::MenuButton::builder()
         .label("Chapters")
         .popover(&chapters_popover)
         .focus_on_click(false)
         .tooltip_text("Jump to chapter")
-        .css_classes(["flat"])
+        .css_classes(["flat", "chapters-menu-btn"])
         .build();
-    header.pack_start(&chapters_btn);
     // Keep title_widget empty so AdwHeaderBar does not center-float the window title.
     header.set_title_widget(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
 
@@ -279,6 +283,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         .visible(!is_popout)
         .build();
     let actions_popover = gtk4::Popover::new();
+    actions_popover.add_css_class("kk-reader-popover");
     let actions_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     actions_box.set_margin_top(8);
     actions_box.set_margin_bottom(8);
@@ -386,6 +391,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     let plugin_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     plugin_bar.set_visible(false);
     plugin_bar.set_halign(gtk4::Align::Center);
+    dropdowns.append(&chapters_btn);
     dropdowns.append(&plugin_bar);
     dropdowns.append(&mode_dd);
     dropdowns.append(&dir_dd);
@@ -415,6 +421,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     scrubber.set_sensitive(false);
 
     let bottom = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    bottom.add_css_class("reader-bottom-bar");
     bottom.set_margin_start(12);
     bottom.set_margin_end(12);
     bottom.set_margin_top(6);
@@ -423,11 +430,13 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     let prev_ch_btn = gtk4::Button::with_label("Prev Ch");
     let prev_pg_btn = gtk4::Button::with_label("← Prev");
     let page_lbl = gtk4::Label::new(Some("Loading…"));
+    page_lbl.add_css_class("kk-tnum");
     page_lbl.set_hexpand(true);
     page_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     page_lbl.set_width_chars(13);
     // Takes over from `page_lbl` in a narrow pane, on its own line above the buttons.
     let narrow_page_lbl = gtk4::Label::new(None);
+    narrow_page_lbl.add_css_class("kk-tnum");
     narrow_page_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     narrow_page_lbl.set_margin_top(6);
     narrow_page_lbl.set_visible(false);
@@ -454,7 +463,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         &tv,
         &header,
         &dropdowns,
-        &plugin_bar,
+        (&chapters_btn, &plugin_bar),
         &second_bar,
         &bottom,
         (&page_lbl, &narrow_page_lbl),
@@ -497,13 +506,15 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     let reader = Rc::new(Reader {
         ctx: ctx.clone(),
         manga: target.manga,
-        chapters: target.chapters,
+        chapters: RefCell::new(target.chapters),
         ch_lbl,
         page_lbl,
         dir_dd: dir_dd.clone(),
         spread_offset_btn: spread_offset_btn.clone(),
         scrubber: scrubber.clone(),
         syncing_scrubber: Cell::new(false),
+        prev_ch_btn: prev_ch_btn.clone(),
+        next_ch_btn: next_ch_btn.clone(),
         prev_pg_btn: prev_pg_btn.clone(),
         next_pg_btn: next_pg_btn.clone(),
         scroll: scroll.clone(),
@@ -734,64 +745,141 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         let Some(r) = weak.upgrade() else {
             return;
         };
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
         let active_idx = r.ch_idx.get();
         let manga_key = r.manga.key();
+
+        let panel = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .width_request(320)
+            .css_classes(["chapters-panel"])
+            .build();
+
+        let header_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .css_classes(["chapters-header"])
+            .build();
+        let header_title = gtk4::Label::builder()
+            .label("Chapters")
+            .hexpand(true)
+            .xalign(0.0)
+            .css_classes(["chapters-header-title"])
+            .build();
+        let chapters = r.chapters.borrow();
+        let count_text = if chapters.is_empty() {
+            "0".to_string()
+        } else {
+            format!("{} / {}", active_idx + 1, chapters.len())
+        };
+        let header_count = gtk4::Label::builder()
+            .label(&count_text)
+            .xalign(1.0)
+            .css_classes(["chapters-header-count"])
+            .build();
+        header_box.append(&header_title);
+        header_box.append(&header_count);
+        panel.append(&header_box);
+
+        let search = gtk4::SearchEntry::builder()
+            .placeholder_text("Filter chapters…")
+            .css_classes(["chapters-search"])
+            .build();
+        let search_wrap = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .css_classes(["chapters-search-wrap"])
+            .build();
+        search_wrap.append(&search);
+        panel.append(&search_wrap);
+
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["chapters-list"])
+            .build();
+        let mut names_lower = Vec::with_capacity(chapters.len());
+        let mut active_row: Option<gtk4::ListBoxRow> = None;
         {
             let data = r.ctx.data.borrow();
-            for (idx, ch) in r.chapters.iter().enumerate() {
+            for (idx, ch) in chapters.iter().enumerate() {
                 let is_current = idx == active_idx;
                 let is_bookmarked = crate::store::is_chapter_bookmarked(&data, &manga_key, &ch.url);
                 let is_completed = data
                     .progress
                     .get(&ReadingProgress::key(&manga_key, &ch.url))
                     .is_some_and(|p| p.completed);
+                names_lower.push(ch.name.to_lowercase());
 
-                let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                row_box.set_margin_top(6);
-                row_box.set_margin_bottom(6);
-                row_box.set_margin_start(10);
-                row_box.set_margin_end(10);
+                let row_box = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .spacing(8)
+                    .margin_start(6)
+                    .margin_end(10)
+                    .valign(gtk4::Align::Center)
+                    .build();
 
-                let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-                text_col.set_hexpand(true);
-                let title_text = if is_bookmarked {
-                    format!("★ {}", ch.name)
-                } else {
-                    ch.name.clone()
-                };
-                let title = gtk4::Label::new(Some(&title_text));
-                title.set_xalign(0.0);
-                title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                let bar = gtk4::Box::builder()
+                    .width_request(3)
+                    .height_request(18)
+                    .valign(gtk4::Align::Center)
+                    .css_classes(["chapters-row-bar"])
+                    .build();
                 if is_current {
-                    title.add_css_class("accent");
+                    bar.add_css_class("chapters-row-bar-active");
                 }
-                text_col.append(&title);
-                if is_completed {
-                    let sub = gtk4::Label::new(Some("Read"));
-                    sub.set_xalign(0.0);
-                    sub.add_css_class("caption");
-                    sub.add_css_class("dim-label");
-                    text_col.append(&sub);
+                row_box.append(&bar);
+
+                let title = gtk4::Label::builder()
+                    .label(&ch.name)
+                    .hexpand(true)
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .css_classes(["chapters-row-title"])
+                    .build();
+                row_box.append(&title);
+
+                if is_bookmarked {
+                    let star = gtk4::Image::builder()
+                        .icon_name("starred-symbolic")
+                        .pixel_size(13)
+                        .valign(gtk4::Align::Center)
+                        .tooltip_text("Bookmarked")
+                        .css_classes(["chapters-row-bookmark"])
+                        .build();
+                    row_box.append(&star);
                 }
-                row_box.append(&text_col);
+
                 if is_current {
-                    let badge = gtk4::Label::new(Some("Current"));
-                    badge.add_css_class("caption");
-                    badge.add_css_class("accent");
-                    row_box.append(&badge);
+                    let tag = gtk4::Label::builder()
+                        .label("Current")
+                        .valign(gtk4::Align::Center)
+                        .css_classes(["chapters-current-tag"])
+                        .build();
+                    row_box.append(&tag);
+                } else if is_completed {
+                    let check = gtk4::Image::builder()
+                        .icon_name("object-select-symbolic")
+                        .pixel_size(13)
+                        .valign(gtk4::Align::Center)
+                        .tooltip_text("Read")
+                        .css_classes(["chapters-row-read-icon"])
+                        .build();
+                    row_box.append(&check);
                 }
 
                 let row = gtk4::ListBoxRow::builder()
                     .activatable(true)
+                    .css_classes(["chapters-row"])
                     .child(&row_box)
                     .build();
+                if is_current {
+                    row.add_css_class("chapters-row-current");
+                    active_row = Some(row.clone());
+                } else if is_completed {
+                    row.add_css_class("chapters-row-read");
+                }
                 list.append(&row);
             }
         }
+
         let weak_act = Rc::downgrade(&r);
         let pop_c = pop.clone();
         list.connect_row_activated(move |_, row| {
@@ -802,22 +890,97 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
             }
             let idx = idx as usize;
             with(&weak_act, |r| {
-                let Some(ch) = r.chapters.get(idx) else {
+                let Some(ch_url) = r.chapters.borrow().get(idx).map(|c| c.url.clone()) else {
                     return;
                 };
                 let start_page =
-                    crate::store::resume_page(&r.ctx.data.borrow(), &r.manga.key(), &ch.url);
+                    crate::store::resume_page(&r.ctx.data.borrow(), &r.manga.key(), &ch_url);
                 r.load_chapter(idx, start_page);
             });
         });
+
         let sc = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .max_content_height(400)
+            .max_content_height(380)
             .propagate_natural_height(true)
-            .width_request(280)
             .child(&list)
             .build();
-        pop.set_child(Some(&sc));
+
+        let empty = gtk4::Label::builder()
+            .label("No matching chapters")
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .css_classes(["chapters-empty"])
+            .build();
+
+        let stack = gtk4::Stack::new();
+        stack.add_named(&sc, Some("list"));
+        stack.add_named(&empty, Some("empty"));
+        stack.set_visible_child_name(if chapters.is_empty() { "empty" } else { "list" });
+        drop(chapters);
+        panel.append(&stack);
+
+        let query: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+        let names = Rc::new(names_lower);
+        {
+            let query = Rc::clone(&query);
+            let names = Rc::clone(&names);
+            list.set_filter_func(move |row| {
+                let q = query.borrow();
+                if q.is_empty() {
+                    return true;
+                }
+                let Ok(idx) = usize::try_from(row.index()) else {
+                    return false;
+                };
+                names.get(idx).is_some_and(|n| n.contains(q.as_str()))
+            });
+        }
+        {
+            let list = list.clone();
+            let stack = stack.clone();
+            let query = Rc::clone(&query);
+            let names = Rc::clone(&names);
+            search.connect_search_changed(move |entry| {
+                let q = entry.text().trim().to_lowercase();
+                let has_match = if q.is_empty() {
+                    !names.is_empty()
+                } else {
+                    names.iter().any(|n| n.contains(&q))
+                };
+                *query.borrow_mut() = q;
+                list.invalidate_filter();
+                stack.set_visible_child_name(if has_match { "list" } else { "empty" });
+            });
+        }
+        {
+            let pop_esc = pop.clone();
+            search.connect_stop_search(move |entry| {
+                if entry.text().is_empty() {
+                    pop_esc.popdown();
+                } else {
+                    entry.set_text("");
+                }
+            });
+        }
+
+        pop.set_child(Some(&panel));
+
+        if let Some(active_row) = active_row {
+            let list_c = list.clone();
+            let sc_c = sc.clone();
+            glib::idle_add_local_once(move || {
+                let Some(bounds) = active_row.compute_bounds(&list_c) else {
+                    return;
+                };
+                let vadj = sc_c.vadjustment();
+                let page_size = vadj.page_size();
+                let max_val = (vadj.upper() - page_size).max(0.0);
+                let center = f64::from(bounds.y()) + f64::from(bounds.height()) / 2.0;
+                let target = (center - page_size / 2.0).clamp(0.0, max_val);
+                vadj.set_value(target);
+            });
+        }
     });
     let weak = Rc::downgrade(&reader);
     let actions_pop_save = actions_popover.clone();
@@ -889,7 +1052,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
                 &r.ctx,
                 ReaderTarget {
                     manga: r.manga.clone(),
-                    chapters: r.chapters.clone(),
+                    chapters: r.chapters.borrow().clone(),
                     chapter_index: r.ch_idx.get(),
                     initial_page: r.cur_page.get(),
                     mode: r.mode.get(),
@@ -939,6 +1102,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
             Some(ShortcutAction::PrevChapter) => r.older_chapter(),
             Some(ShortcutAction::NextChapter) => r.newer_chapter(),
             Some(ShortcutAction::RetranslatePage) => r.plugins.retranslate_current_page(),
+            Some(ShortcutAction::RetranslateAll) => r.plugins.retranslate_all_pages(),
             Some(ShortcutAction::ToggleOverlay) => r.plugins.toggle_overlays(),
             Some(ShortcutAction::CloseReader) if !is_popout => r.ctx.back_to_details_pane(),
             Some(ShortcutAction::CloseReader) => return glib::Propagation::Proceed,
@@ -982,6 +1146,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
     }
 
     reader.load_chapter(target.chapter_index, target.initial_page);
+    reader.hydrate_chapters_if_needed();
     bin
 }
 
@@ -1102,13 +1267,15 @@ impl PageSource {
 struct Reader {
     ctx: AppCtx,
     manga: MangaItem,
-    chapters: Vec<ChapterItem>,
+    chapters: RefCell<Vec<ChapterItem>>,
     ch_lbl: gtk4::Label,
     page_lbl: gtk4::Label,
     dir_dd: gtk4::DropDown,
     spread_offset_btn: gtk4::ToggleButton,
     scrubber: gtk4::Scale,
     syncing_scrubber: Cell<bool>,
+    prev_ch_btn: gtk4::Button,
+    next_ch_btn: gtk4::Button,
     prev_pg_btn: gtk4::Button,
     next_pg_btn: gtk4::Button,
     scroll: gtk4::ScrolledWindow,
@@ -1208,6 +1375,14 @@ impl Reader {
         self.syncing_scrubber.set(false);
     }
 
+    fn update_chapter_nav_buttons(&self) {
+        let idx = self.ch_idx.get();
+        let len = self.chapters.borrow().len();
+        // Chapters are newest-first: Prev Ch = older (idx + 1), Next Ch = newer (idx - 1).
+        self.prev_ch_btn.set_sensitive(idx + 1 < len);
+        self.next_ch_btn.set_sensitive(idx > 0);
+    }
+
     fn current_page_path(&self) -> Option<String> {
         let idx = self.cur_page.get();
         if let Some(path) = self.loaded_page_paths.borrow().get(&idx) {
@@ -1229,8 +1404,8 @@ impl Reader {
         {
             return Some(path.to_owned());
         }
-        let ch = self.chapters.get(self.ch_idx.get())?;
-        let paths = crate::ui::downloads::offline_page_paths(&self.manga.key(), &ch.url)?;
+        let ch_url = self.chapters.borrow().get(self.ch_idx.get())?.url.clone();
+        let paths = crate::ui::downloads::offline_page_paths(&self.manga.key(), &ch_url)?;
         paths.get(idx).cloned()
     }
 
@@ -1238,7 +1413,7 @@ impl Reader {
         if total == 0 {
             return;
         }
-        let Some(ch) = self.chapters.get(chapter) else {
+        let Some(ch) = self.chapters.borrow().get(chapter).cloned() else {
             return;
         };
         let idx = page.min(total - 1);
@@ -1678,7 +1853,7 @@ impl Reader {
 
     fn older_chapter(self: &Rc<Self>) {
         let idx = self.ch_idx.get();
-        if idx + 1 < self.chapters.len() {
+        if idx + 1 < self.chapters.borrow().len() {
             self.load_chapter(idx + 1, 0);
         }
     }
@@ -1690,14 +1865,59 @@ impl Reader {
         }
     }
 
+    /// Fetches the full chapter list when opened with at most one chapter (e.g. resuming
+    /// from History or Updates with a cold cache), then updates chapter navigation.
+    fn hydrate_chapters_if_needed(self: &Rc<Self>) {
+        if self.chapters.borrow().len() > 1 {
+            return;
+        }
+        let manga = self.manga.clone();
+        let sc = self.ctx.sidecar_client();
+        let weak = Rc::downgrade(self);
+        spawn_bg(
+            move || {
+                sc.chapters(
+                    &manga.package_name,
+                    &manga.source_id,
+                    MangaRef::from(&manga),
+                )
+            },
+            move |res| {
+                let Ok(list) = res else {
+                    return;
+                };
+                if list.len() <= 1 {
+                    return;
+                }
+                with(&weak, |r| {
+                    r.ctx.cache.save_details(&r.manga, &list);
+                    let cur_url = r
+                        .chapters
+                        .borrow()
+                        .get(r.ch_idx.get())
+                        .map(|c| c.url.clone());
+                    let Some(cur_url) = cur_url else {
+                        return;
+                    };
+                    if let Some(new_idx) = list.iter().position(|c| c.url == cur_url) {
+                        *r.chapters.borrow_mut() = list;
+                        r.ch_idx.set(new_idx);
+                        r.update_chapter_nav_buttons();
+                    }
+                });
+            },
+        );
+    }
+
     fn load_chapter(self: &Rc<Self>, new_idx: usize, start_page: usize) {
-        let Some(ch) = self.chapters.get(new_idx).cloned() else {
+        let Some(ch) = self.chapters.borrow().get(new_idx).cloned() else {
             return;
         };
         self.flush();
         let token = CancelToken::new();
         self.chapter_token.replace(token.clone()).cancel();
         self.ch_idx.set(new_idx);
+        self.update_chapter_nav_buttons();
         self.cur_page.set(start_page);
         self.ch_lbl.set_text(&ch.name);
         self.pages.borrow_mut().clear();
@@ -1797,10 +2017,11 @@ impl Reader {
                             r.detected.set(detected);
                         }
                         r.status.set(NO_PAGES);
-                        if let Some(ch) = r.chapters.get(new_idx) {
+                        let active_idx = r.ch_idx.get();
+                        if let Some(ch) = r.chapters.borrow().get(active_idx).cloned() {
                             r.plugins.set_page_source(r.page_source());
                             r.plugins.on_chapter_loaded(
-                                ch,
+                                &ch,
                                 &pages,
                                 r.content_type(),
                                 token.clone(),
@@ -1808,9 +2029,9 @@ impl Reader {
                         }
                         r.pages.replace(pages);
                         r.render();
-                        // Best-effort preload of the next chapter (descending order: new_idx - 1).
-                        if new_idx > 0
-                            && let Some(next_ch) = r.chapters.get(new_idx - 1).cloned()
+                        // Best-effort preload of the next chapter (descending order: active_idx - 1).
+                        if active_idx > 0
+                            && let Some(next_ch) = r.chapters.borrow().get(active_idx - 1).cloned()
                             && crate::ui::downloads::offline_page_paths(&manga_key, &next_ch.url)
                                 .is_none()
                         {

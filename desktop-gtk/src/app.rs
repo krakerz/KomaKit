@@ -67,6 +67,8 @@ pub struct AppCtx {
     pub refresh_downloads_cb: OptAction,
     pub toggle_sidebar_cb: OptAction,
     pub sync_layout_cb: OptAction,
+    pub set_extensions_badge_cb: OptCb<usize>,
+    pub set_plugins_badge_cb: OptCb<usize>,
     pub reader_title: Rc<RefCell<Option<String>>>,
     pub active_download: Rc<RefCell<Option<ActiveDownload>>>,
     pub pending_global_query: Rc<RefCell<Option<String>>>,
@@ -112,6 +114,49 @@ impl AppCtx {
         if let Some(cb) = self.navigate_cb.borrow().as_ref() {
             cb(route);
         }
+    }
+
+    pub fn set_extensions_update_count(&self, count: usize) {
+        if let Some(cb) = self.set_extensions_badge_cb.borrow().as_ref() {
+            cb(count);
+        }
+    }
+
+    pub fn set_plugins_update_count(&self, count: usize) {
+        if let Some(cb) = self.set_plugins_badge_cb.borrow().as_ref() {
+            cb(count);
+        }
+    }
+
+    /// Counts installed extensions that have a newer version in cached repo entries
+    /// and updates the sidebar badge.
+    pub fn recompute_extension_update_count(&self) -> usize {
+        let installed: std::collections::HashMap<String, i64> = self
+            .extensions
+            .borrow()
+            .iter()
+            .filter(|e| !e.built_in)
+            .map(|e| (e.package_name.clone(), e.version_code))
+            .collect();
+        let data = self.data.borrow();
+        let show_nsfw = data.prefs.show_nsfw_in_repos;
+        let mut updatable = std::collections::HashSet::new();
+        for entry in data.repo_cache.values().flatten() {
+            if !show_nsfw && entry.nsfw != 0 {
+                continue;
+            }
+            if installed
+                .get(&entry.pkg)
+                .copied()
+                .is_some_and(|v| entry.code > v)
+            {
+                updatable.insert(entry.pkg.as_str());
+            }
+        }
+        let count = updatable.len();
+        drop(data);
+        self.set_extensions_update_count(count);
+        count
     }
 
     pub fn open_details(&self, manga: MangaItem) {
@@ -901,61 +946,87 @@ pub struct LibraryCardOptions {
     pub selected: bool,
 }
 
+/// Reading progress ratio (`read / total`) for a library manga when at least one chapter is read.
+fn reading_progress_ratio(data: &AppStateData, manga_key: &str) -> Option<f64> {
+    let total = data.chapter_stats.get(manga_key)?.chapter_urls.len();
+    if total == 0 {
+        return None;
+    }
+    let unread = crate::store::unread_count(data, manga_key).min(total);
+    let read = total - unread;
+    (read > 0).then_some(read as f64 / total as f64)
+}
+
 /// Shared card body construction for Library, Browse, and Global Search.
 fn build_card_shell(
     manga: &MangaItem,
     source_line: SourceLine,
     overlay_opts: Option<LibraryCardOptions>,
+    read_progress: Option<f64>,
 ) -> (gtk4::Button, gtk4::Picture) {
     let card_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
 
     let (frame, picture) = cover_frame();
     picture.set_alternative_text(Some(&manga.title));
 
-    if let Some(opts) = overlay_opts {
+    if overlay_opts.is_some() || read_progress.is_some() {
         let overlay = gtk4::Overlay::new();
+        overlay.set_overflow(gtk4::Overflow::Hidden);
+        overlay.add_css_class("manga-cover-overlay");
         overlay.set_child(Some(&frame));
 
-        if opts.unread_count > 0 || opts.downloaded_count > 0 {
-            let badges = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            badges.add_css_class("cover-badges");
-            badges.set_overflow(gtk4::Overflow::Hidden);
-            badges.set_margin_start(5);
-            badges.set_margin_top(5);
-            badges.set_halign(gtk4::Align::Start);
-            badges.set_valign(gtk4::Align::Start);
-            badges.set_can_target(false);
+        if let Some(opts) = overlay_opts {
+            if opts.unread_count > 0 || opts.downloaded_count > 0 {
+                let badges = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                badges.add_css_class("cover-badges");
+                badges.set_overflow(gtk4::Overflow::Hidden);
+                badges.set_margin_start(5);
+                badges.set_margin_top(5);
+                badges.set_halign(gtk4::Align::Start);
+                badges.set_valign(gtk4::Align::Start);
+                badges.set_can_target(false);
 
-            if opts.unread_count > 0 {
-                let lbl = gtk4::Label::new(Some(&opts.unread_count.to_string()));
-                lbl.add_css_class("cover-badge");
-                lbl.add_css_class("cover-badge-unread");
-                lbl.set_tooltip_text(Some("Unread chapters"));
-                badges.append(&lbl);
+                if opts.unread_count > 0 {
+                    let lbl = gtk4::Label::new(Some(&opts.unread_count.to_string()));
+                    lbl.add_css_class("cover-badge");
+                    lbl.add_css_class("cover-badge-unread");
+                    lbl.set_tooltip_text(Some("Unread chapters"));
+                    badges.append(&lbl);
+                }
+                if opts.downloaded_count > 0 {
+                    let lbl = gtk4::Label::new(Some(&opts.downloaded_count.to_string()));
+                    lbl.add_css_class("cover-badge");
+                    lbl.add_css_class("cover-badge-downloaded");
+                    lbl.set_tooltip_text(Some("Downloaded chapters"));
+                    badges.append(&lbl);
+                }
+                overlay.add_overlay(&badges);
             }
-            if opts.downloaded_count > 0 {
-                let lbl = gtk4::Label::new(Some(&opts.downloaded_count.to_string()));
-                lbl.add_css_class("cover-badge");
-                lbl.add_css_class("cover-badge-downloaded");
-                lbl.set_tooltip_text(Some("Downloaded chapters"));
-                badges.append(&lbl);
+
+            if opts.select_mode {
+                let check_text = if opts.selected { "✓" } else { " " };
+                let check = gtk4::Label::new(Some(check_text));
+                check.add_css_class("cover-select-badge");
+                if opts.selected {
+                    check.add_css_class("selected");
+                }
+                check.set_halign(gtk4::Align::End);
+                check.set_valign(gtk4::Align::Start);
+                check.set_margin_end(6);
+                check.set_margin_top(6);
+                check.set_can_target(false);
+                overlay.add_overlay(&check);
             }
-            overlay.add_overlay(&badges);
         }
 
-        if opts.select_mode {
-            let check_text = if opts.selected { "✓" } else { " " };
-            let check = gtk4::Label::new(Some(check_text));
-            check.add_css_class("cover-select-badge");
-            if opts.selected {
-                check.add_css_class("selected");
-            }
-            check.set_halign(gtk4::Align::End);
-            check.set_valign(gtk4::Align::Start);
-            check.set_margin_end(6);
-            check.set_margin_top(6);
-            check.set_can_target(false);
-            overlay.add_overlay(&check);
+        if let Some(ratio) = read_progress {
+            let bar = gtk4::ProgressBar::new();
+            bar.set_fraction(ratio.clamp(0.0, 1.0));
+            bar.set_halign(gtk4::Align::Fill);
+            bar.set_valign(gtk4::Align::End);
+            bar.set_can_target(false);
+            bar.add_css_class("kk-cover-progress");
+            overlay.add_overlay(&bar);
         }
 
         card_box.append(&overlay);
@@ -966,13 +1037,13 @@ fn build_card_shell(
     // An invisible two-line label reserves the title's height, so every card is as tall.
     let sizer = gtk4::Label::new(Some("A\nA"));
     sizer.set_opacity(0.0);
-    sizer.add_css_class("caption-heading");
+    sizer.add_css_class("manga-card-title");
     let title = card_label(&manga.title);
     title.set_valign(gtk4::Align::Start);
     title.set_lines(2);
     title.set_wrap(true);
     title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-    title.add_css_class("caption-heading");
+    title.add_css_class("manga-card-title");
     let title_box = gtk4::Overlay::new();
     title_box.set_child(Some(&sizer));
     title_box.add_overlay(&title);
@@ -980,8 +1051,7 @@ fn build_card_shell(
 
     if source_line == SourceLine::Shown {
         let source = card_label(&manga.source_name);
-        source.add_css_class("dim-label");
-        source.add_css_class("caption");
+        source.add_css_class("manga-card-source");
         card_box.append(&source);
     }
 
@@ -1000,7 +1070,7 @@ fn build_card_shell(
 
 /// Builds a manga cover card used in Browse and Global Search.
 pub fn build_manga_card(ctx: &AppCtx, manga: &MangaItem, source_line: SourceLine) -> gtk4::Button {
-    let (btn, picture) = build_card_shell(manga, source_line, None);
+    let (btn, picture) = build_card_shell(manga, source_line, None, None);
     let ctx_c = ctx.clone();
     let manga_c = manga.clone();
     btn.connect_clicked(move |_| ctx_c.open_details(manga_c.clone()));
@@ -1018,7 +1088,11 @@ pub fn build_library_manga_card(
     opts: LibraryCardOptions,
     on_activate: Rc<dyn Fn(bool)>,
 ) -> gtk4::Button {
-    let (btn, picture) = build_card_shell(manga, SourceLine::Shown, Some(opts));
+    let read_progress = {
+        let data = ctx.data.borrow();
+        reading_progress_ratio(&data, &manga.key())
+    };
+    let (btn, picture) = build_card_shell(manga, SourceLine::Shown, Some(opts), read_progress);
 
     let ctrl_held = Rc::new(Cell::new(false));
     let gesture = gtk4::GestureClick::new();

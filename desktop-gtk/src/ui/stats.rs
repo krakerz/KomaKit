@@ -1,7 +1,6 @@
 //! Reading Statistics view summarizing library composition and reading progress.
 
 use crate::app::{AppCtx, plural};
-use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -9,23 +8,113 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub struct StatsView {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk4::ScrolledWindow,
     pub refresh: Rc<dyn Fn()>,
 }
 
+fn flat_stat_row(label: &str, value: &str) -> gtk4::ListBoxRow {
+    let lb_row = gtk4::ListBoxRow::builder()
+        .activatable(false)
+        .focusable(false)
+        .build();
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    row.set_height_request(44);
+    row.set_margin_start(14);
+    row.set_margin_end(14);
+    row.set_margin_top(2);
+    row.set_margin_bottom(2);
+
+    let title_lbl = gtk4::Label::new(Some(label));
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_hexpand(true);
+    title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    row.append(&title_lbl);
+
+    let val_lbl = gtk4::Label::new(Some(value));
+    val_lbl.add_css_class("kk-tnum");
+    val_lbl.add_css_class("dim-label");
+    val_lbl.set_valign(gtk4::Align::Center);
+    row.append(&val_lbl);
+
+    lb_row.set_child(Some(&row));
+    lb_row
+}
+
+fn summary_tile(label: &str, value: usize) -> gtk4::Box {
+    let tile = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    tile.add_css_class("kk-surface");
+    tile.set_hexpand(true);
+    tile.set_vexpand(false);
+    tile.set_valign(gtk4::Align::Start);
+    tile.set_height_request(84);
+
+    let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    inner.set_valign(gtk4::Align::Center);
+    inner.set_margin_start(14);
+    inner.set_margin_end(14);
+    inner.set_margin_top(10);
+    inner.set_margin_bottom(10);
+
+    let val_lbl = gtk4::Label::new(Some(&value.to_string()));
+    val_lbl.set_xalign(0.0);
+    val_lbl.add_css_class("title-1");
+    val_lbl.add_css_class("kk-tnum");
+    inner.append(&val_lbl);
+
+    let caption = gtk4::Label::new(Some(label));
+    caption.set_xalign(0.0);
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    caption.add_css_class("dim-label");
+    caption.add_css_class("caption");
+    inner.append(&caption);
+
+    tile.append(&inner);
+    tile
+}
+
 pub fn build_stats_view(ctx: &AppCtx) -> StatsView {
-    let page = adw::PreferencesPage::new();
+    let scroller = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 24);
+    page.set_hexpand(true);
+    page.set_margin_start(20);
+    page.set_margin_end(20);
+    page.set_margin_top(20);
+    page.set_margin_bottom(24);
+    scroller.set_child(Some(&page));
 
     let overview_group = adw::PreferencesGroup::builder()
         .title("Overview")
         .description("Live summary of your library and reading progress.")
         .build();
-    page.add(&overview_group);
+    let summary_strip = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    summary_strip.set_homogeneous(true);
+    summary_strip.set_vexpand(false);
+    summary_strip.set_valign(gtk4::Align::Start);
+    overview_group.add(&summary_strip);
+    page.append(&overview_group);
+
+    let breakdown_group = adw::PreferencesGroup::builder()
+        .title("Library Breakdown")
+        .build();
+    let breakdown_list = gtk4::ListBox::new();
+    breakdown_list.set_selection_mode(gtk4::SelectionMode::None);
+    breakdown_list.add_css_class("kk-flat-list");
+    breakdown_group.add(&breakdown_list);
+    page.append(&breakdown_group);
 
     let sources_group = adw::PreferencesGroup::builder()
         .title("Library by Source")
         .build();
-    page.add(&sources_group);
+    let sources_list = gtk4::ListBox::new();
+    sources_list.set_selection_mode(gtk4::SelectionMode::None);
+    sources_list.add_css_class("kk-flat-list");
+    sources_group.add(&sources_list);
+    page.append(&sources_group);
 
     let genres_group = adw::PreferencesGroup::builder()
         .title("Top Genres")
@@ -36,30 +125,27 @@ pub fn build_stats_view(ctx: &AppCtx) -> StatsView {
     genre_flow.set_homogeneous(false);
     genre_flow.set_halign(gtk4::Align::Start);
     genre_flow.set_valign(gtk4::Align::Start);
-    genre_flow.set_max_children_per_line(24);
+    genre_flow.set_max_children_per_line(20);
     genre_flow.set_row_spacing(6);
     genre_flow.set_column_spacing(6);
     genres_group.add(&genre_flow);
-    page.add(&genres_group);
-
-    let overview_rows: Rc<std::cell::RefCell<Vec<adw::ActionRow>>> =
-        Rc::new(std::cell::RefCell::new(Vec::new()));
-    let source_rows: Rc<std::cell::RefCell<Vec<adw::ActionRow>>> =
-        Rc::new(std::cell::RefCell::new(Vec::new()));
+    page.append(&genres_group);
 
     let refresh_fn: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
-        let overview_group = overview_group.clone();
-        let sources_group = sources_group.clone();
+        let summary_strip = summary_strip.clone();
+        let breakdown_list = breakdown_list.clone();
+        let sources_list = sources_list.clone();
         let genre_flow = genre_flow.clone();
-        let overview_rows = Rc::clone(&overview_rows);
-        let source_rows = Rc::clone(&source_rows);
         Rc::new(move || {
-            for r in overview_rows.borrow_mut().drain(..) {
-                overview_group.remove(&r);
+            while let Some(c) = summary_strip.first_child() {
+                summary_strip.remove(&c);
             }
-            for r in source_rows.borrow_mut().drain(..) {
-                sources_group.remove(&r);
+            while let Some(c) = breakdown_list.first_child() {
+                breakdown_list.remove(&c);
+            }
+            while let Some(c) = sources_list.first_child() {
+                sources_list.remove(&c);
             }
             while let Some(c) = genre_flow.first_child() {
                 genre_flow.remove(&c);
@@ -96,44 +182,30 @@ pub fn build_stats_view(ctx: &AppCtx) -> StatsView {
             }
             drop(data);
 
-            let stats = [
-                ("Library entries", total_manga.to_string()),
+            for (label, value) in [
+                ("Library entries", total_manga),
+                ("Chapters read", chapters_read),
+                ("In progress", chapters_in_prog),
+                ("Pages read", pages_read),
+            ] {
+                summary_strip.append(&summary_tile(label, value));
+            }
+
+            for (label, value) in [
                 ("Ongoing", ongoing.to_string()),
                 ("Completed", completed.to_string()),
                 ("Categories", total_cats.to_string()),
-                ("Chapters read", chapters_read.to_string()),
-                ("Chapters in progress", chapters_in_prog.to_string()),
-                ("Pages read", pages_read.to_string()),
-            ];
-            for (title, val) in stats {
-                let row = adw::ActionRow::builder().title(title).build();
-                let lbl = gtk4::Label::new(Some(&val));
-                lbl.add_css_class("heading");
-                lbl.set_valign(gtk4::Align::Center);
-                row.add_suffix(&lbl);
-                overview_group.add(&row);
-                overview_rows.borrow_mut().push(row);
+            ] {
+                breakdown_list.append(&flat_stat_row(label, &value));
             }
 
             if by_source.is_empty() {
-                let row = adw::ActionRow::builder()
-                    .title("No library entries yet")
-                    .build();
-                sources_group.add(&row);
-                source_rows.borrow_mut().push(row);
+                sources_list.append(&flat_stat_row("No library entries yet", "0"));
             } else {
                 let mut sorted: Vec<_> = by_source.into_iter().collect();
                 sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 for (src, count) in sorted {
-                    let row = adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(&src))
-                        .build();
-                    let lbl = gtk4::Label::new(Some(&plural(count, "title")));
-                    lbl.add_css_class("dim-label");
-                    lbl.set_valign(gtk4::Align::Center);
-                    row.add_suffix(&lbl);
-                    sources_group.add(&row);
-                    source_rows.borrow_mut().push(row);
+                    sources_list.append(&flat_stat_row(&src, &plural(count, "title")));
                 }
             }
 
@@ -144,7 +216,7 @@ pub fn build_stats_view(ctx: &AppCtx) -> StatsView {
                     .label(format!("{g} ({count})"))
                     .halign(gtk4::Align::Start)
                     .valign(gtk4::Align::Center)
-                    .css_classes(["flat", "genre-pill"])
+                    .css_classes(["flat", "kk-tag", "kk-raised", "kk-tnum"])
                     .build();
                 let ctx_s = ctx_c.clone();
                 let q = g.clone();
@@ -161,7 +233,7 @@ pub fn build_stats_view(ctx: &AppCtx) -> StatsView {
 
     refresh_fn();
     StatsView {
-        widget: page,
+        widget: scroller,
         refresh: refresh_fn,
     }
 }

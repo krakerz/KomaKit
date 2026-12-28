@@ -112,7 +112,7 @@ fn append_blocks(container: &gtk4::Box, blocks: &[GfmBlock]) {
             }
             GfmBlock::CodeBlock { lang, code } => {
                 let frame = gtk4::Frame::new(None);
-                frame.add_css_class("card");
+                frame.add_css_class("kk-surface");
 
                 let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
                 inner.set_margin_top(8);

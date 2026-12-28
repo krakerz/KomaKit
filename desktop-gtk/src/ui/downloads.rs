@@ -419,9 +419,12 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
     summary_lbl.set_width_chars(14);
     summary_lbl.set_xalign(0.0);
     summary_lbl.add_css_class("dim-label");
+    summary_lbl.add_css_class("kk-tnum");
 
     let retry_btn = gtk4::Button::with_label("Retry failed");
+    retry_btn.add_css_class("kk-raised");
     let clear_btn = gtk4::Button::with_label("Clear done");
+    clear_btn.add_css_class("flat");
     retry_btn.set_valign(gtk4::Align::Center);
     clear_btn.set_valign(gtk4::Align::Center);
     toolbar.append(&summary_lbl);
@@ -431,7 +434,7 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
 
     let list_box = gtk4::ListBox::new();
     list_box.set_selection_mode(gtk4::SelectionMode::None);
-    list_box.add_css_class("boxed-list");
+    list_box.add_css_class("kk-flat-list");
 
     let scroller = gtk4::ScrolledWindow::builder()
         .vexpand(true)
@@ -489,14 +492,21 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
             }
 
             for entry in entries.iter().rev() {
-                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                let lb_row = gtk4::ListBoxRow::builder()
+                    .activatable(false)
+                    .focusable(true)
+                    .build();
+
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                row.set_height_request(58);
                 row.set_margin_start(12);
                 row.set_margin_end(12);
-                row.set_margin_top(8);
-                row.set_margin_bottom(8);
+                row.set_margin_top(6);
+                row.set_margin_bottom(6);
 
                 let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
                 text_col.set_hexpand(true);
+                text_col.set_valign(gtk4::Align::Center);
 
                 let title = gtk4::Label::new(Some(&format!(
                     "{} — {}",
@@ -512,7 +522,7 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                     DownloadStatus::Downloading => {
                         if entry.page_count > 0 {
                             format!(
-                                "Downloading {}/{} pages",
+                                "Downloading {} / {}",
                                 entry.downloaded_pages, entry.page_count
                             )
                         } else {
@@ -532,6 +542,7 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                 sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                 sub.add_css_class("dim-label");
                 sub.add_css_class("caption");
+                sub.add_css_class("kk-tnum");
                 text_col.append(&sub);
 
                 if matches!(
@@ -539,6 +550,7 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                     DownloadStatus::Downloading | DownloadStatus::Queued
                 ) {
                     let bar = gtk4::ProgressBar::new();
+                    bar.set_height_request(4);
                     if entry.page_count > 0 {
                         bar.set_fraction(entry.downloaded_pages as f64 / entry.page_count as f64);
                     } else if entry.status == DownloadStatus::Downloading {
@@ -549,14 +561,33 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
 
                 row.append(&text_col);
 
-                let status_pill = gtk4::Label::new(Some(entry.status.label()));
-                status_pill.add_css_class("badge-pill");
-                row.append(&status_pill);
+                let count_text = if entry.page_count > 0 {
+                    format!("{} / {}", entry.downloaded_pages, entry.page_count)
+                } else {
+                    String::new()
+                };
+                if !count_text.is_empty() {
+                    let count_lbl = gtk4::Label::new(Some(&count_text));
+                    count_lbl.add_css_class("dim-label");
+                    count_lbl.add_css_class("caption");
+                    count_lbl.add_css_class("kk-tnum");
+                    count_lbl.set_valign(gtk4::Align::Center);
+                    row.append(&count_lbl);
+                }
+
+                if entry.status != DownloadStatus::Done {
+                    let status_tag = gtk4::Label::new(Some(entry.status.label()));
+                    status_tag.add_css_class("kk-toolbar-tag");
+                    status_tag.add_css_class("kk-raised");
+                    status_tag.set_valign(gtk4::Align::Center);
+                    row.append(&status_tag);
+                }
 
                 if entry.status == DownloadStatus::Failed {
                     let retry = gtk4::Button::from_icon_name("kk-retry-symbolic");
                     retry.set_tooltip_text(Some("Retry download"));
                     retry.add_css_class("flat");
+                    retry.set_valign(gtk4::Align::Center);
                     let ctx_r = ctx_c.clone();
                     let key_r = entry.key.clone();
                     retry.connect_clicked(move |_| {
@@ -584,12 +615,14 @@ pub fn build_downloads_view(ctx: &AppCtx) -> DownloadsView {
                     DownloadStatus::Done | DownloadStatus::Failed => "Remove download",
                 }));
                 del_btn.add_css_class("flat");
+                del_btn.set_valign(gtk4::Align::Center);
                 let ctx_d = ctx_c.clone();
                 let key_d = entry.key.clone();
                 del_btn.connect_clicked(move |_| remove_download(&ctx_d, &key_d));
                 row.append(&del_btn);
 
-                list_c.append(&row);
+                lb_row.set_child(Some(&row));
+                list_c.append(&lb_row);
             }
         })
     };
