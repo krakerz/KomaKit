@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.4.1] — 2026-12-28
+
+### Changed
+- Switched Desktop releases from early preview (`prerelease`) to standard releases
+- Linux release tarball (`komakit-desktop-linux-x86_64.tar.gz`) now bundles `install.sh`, `uninstall.sh`, `rie_zel.komakit.desktop.desktop`, app icon (`rie_zel.komakit.desktop.svg`), `INSTALL.txt`, and `LICENSE` for one-command installation into `~/.local`
+- Windows release zip (`komakit-desktop-windows-x86_64.zip`) now bundles `INSTALL.txt` and `LICENSE`
+
+### Fixed
+- Stepping past the first or last page in `Single page` and `Webtoon` modes now advances to the previous/next chapter (matching `Double page` mode)
+- Bottom-bar `Prev Ch` / `Next Ch` buttons now swap labels, actions, and sensitivity with reading direction (`R → L` vs `L → R`), matching the adjacent page buttons
+- Zoom (`+`/`-`/`0`, `Ctrl+Scroll`, double-click) now works in `Webtoon` mode with `Original` scaling (previously ignored zoom)
+- Switching reading mode to `Auto` mid-chapter now re-runs aspect-ratio detection instead of keeping a stale detected mode
+
 ## [Desktop 0.4.0] — 2026-12-27
 
 ### Added

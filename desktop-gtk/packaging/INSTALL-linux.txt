@@ -1,0 +1,39 @@
+KomaKit Desktop - Linux
+=======================
+
+1. Unpack the archive:
+     tar xzf komakit-desktop-linux-x86_64.tar.gz
+     cd komakit-desktop
+
+2. Install (puts the bundle in ~/.local/share/komakit-desktop, creates
+   symlinks in ~/.local/bin, and adds an application menu entry):
+     ./install.sh
+
+   Or run directly from this folder:
+     ./komakit-gtk
+   Keep desktop-core-sidecar/ next to komakit-gtk.
+
+Requirements
+------------
+- GTK 4 and Libadwaita system libraries (e.g. libgtk-4-1 and libadwaita-1-0
+  on Debian/Ubuntu, gtk4 and libadwaita on Arch/Fedora).
+- Java is NOT required separately: a minimal Java 25 runtime is bundled inside
+  desktop-core-sidecar/jre.
+
+Data and logs
+-------------
+Library, history, downloads, extensions, plugins, and logs are stored in:
+  ~/.komakit-desktop
+
+Updates
+-------
+Open Settings -> App Updates inside the app to check for and install updates
+in place, or unpack a newer release and re-run ./install.sh.
+
+Uninstall
+---------
+  ~/.local/share/komakit-desktop/uninstall.sh
+(Or $XDG_DATA_HOME/komakit-desktop/uninstall.sh if XDG_DATA_HOME is set.)
+Your data in ~/.komakit-desktop is kept intact.
+
+Project page: https://github.com/krakerz/KomaKit

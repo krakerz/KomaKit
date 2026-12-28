@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=KomaKit
+Comment=Manga reader with extension and plugin support
+Exec=komakit-desktop
+Icon=rie_zel.komakit.desktop
+StartupWMClass=rie_zel.komakit.desktop
+Terminal=false
+Categories=Graphics;Utility;
+StartupNotify=true
