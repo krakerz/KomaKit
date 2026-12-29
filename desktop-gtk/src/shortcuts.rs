@@ -27,6 +27,7 @@ pub enum ShortcutAction {
     NextChapter,
     RetranslatePage,
     RetranslateAll,
+    RetranslateFailed,
     ToggleOverlay,
     ToggleSidebar,
     ToggleFullscreen,
@@ -42,6 +43,7 @@ impl ShortcutAction {
         Self::NextChapter,
         Self::RetranslatePage,
         Self::RetranslateAll,
+        Self::RetranslateFailed,
         Self::ToggleOverlay,
         Self::ToggleSidebar,
         Self::ToggleFullscreen,
@@ -57,6 +59,7 @@ impl ShortcutAction {
             Self::NextChapter => "Next chapter",
             Self::RetranslatePage => "Re-translate current page",
             Self::RetranslateAll => "Re-translate all pages",
+            Self::RetranslateFailed => "Re-translate failed pages",
             Self::ToggleOverlay => "Toggle plugin overlay",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleFullscreen => "Toggle fullscreen",
@@ -73,6 +76,9 @@ impl ShortcutAction {
             Self::RetranslateAll => {
                 Some("Re-runs active translation plugins on every page in the chapter")
             }
+            Self::RetranslateFailed => {
+                Some("Re-runs active translation plugins on failed or partial pages in the chapter")
+            }
             _ => None,
         }
     }
@@ -86,6 +92,7 @@ impl ShortcutAction {
             Self::NextChapter => "Shift+Right",
             Self::RetranslatePage => "r",
             Self::RetranslateAll => "Shift+r",
+            Self::RetranslateFailed => "Alt+r",
             Self::ToggleOverlay => "o",
             Self::ToggleSidebar => "F9",
             Self::ToggleFullscreen => "F11",
@@ -108,6 +115,7 @@ impl ShortcutAction {
             | Self::NextChapter
             | Self::RetranslatePage
             | Self::RetranslateAll
+            | Self::RetranslateFailed
             | Self::ToggleOverlay
             | Self::CloseReader => ShortcutScope::Reader,
         }
@@ -119,7 +127,10 @@ impl ShortcutAction {
     pub const fn requires_overlay_plugin(self) -> bool {
         matches!(
             self,
-            Self::RetranslatePage | Self::RetranslateAll | Self::ToggleOverlay
+            Self::RetranslatePage
+                | Self::RetranslateAll
+                | Self::RetranslateFailed
+                | Self::ToggleOverlay
         )
     }
 }
@@ -566,11 +577,31 @@ mod tests {
     }
 
     #[test]
+    fn retranslate_failed_default_and_scope() {
+        let action = ShortcutAction::RetranslateFailed;
+        assert_eq!(action.default_str(), "Alt+r");
+        assert_eq!(action.scope(), ShortcutScope::Reader);
+        assert!(action.requires_overlay_plugin());
+        let combo = action.default_combo();
+        assert_eq!(combo.to_canonical(), "Alt+r");
+        assert_eq!(combo.display_label(), "Alt + R");
+        assert_ne!(combo, ShortcutAction::RetranslatePage.default_combo());
+        assert_ne!(combo, ShortcutAction::RetranslateAll.default_combo());
+
+        let overrides = ShortcutOverrides::new();
+        assert_eq!(
+            lookup(&overrides, &combo, ShortcutScope::Reader),
+            Some(action)
+        );
+    }
+
+    #[test]
     fn overlay_shortcuts_disabled_without_overlay_plugin() {
         let overrides = ShortcutOverrides::new();
         for action in [
             ShortcutAction::RetranslatePage,
             ShortcutAction::RetranslateAll,
+            ShortcutAction::RetranslateFailed,
             ShortcutAction::ToggleOverlay,
         ] {
             assert!(action.requires_overlay_plugin());

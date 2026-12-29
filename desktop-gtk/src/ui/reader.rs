@@ -1143,6 +1143,7 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
             Some(ShortcutAction::NextChapter) => r.newer_chapter(),
             Some(ShortcutAction::RetranslatePage) => r.plugins.retranslate_current_page(),
             Some(ShortcutAction::RetranslateAll) => r.plugins.retranslate_all_pages(),
+            Some(ShortcutAction::RetranslateFailed) => r.plugins.retranslate_failed_pages(),
             Some(ShortcutAction::ToggleOverlay) => r.plugins.toggle_overlays(),
             Some(ShortcutAction::CloseReader) if !is_popout => r.ctx.back_to_details_pane(),
             Some(ShortcutAction::CloseReader) => return glib::Propagation::Proceed,

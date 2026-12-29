@@ -26,7 +26,7 @@ sealed interface PageOverlayState {
     data object Processing : PageOverlayState
 
     @Immutable
-    data class Ready(val boxes: List<RenderBox>) : PageOverlayState
+    data class Ready(val boxes: List<RenderBox>, val partial: Boolean = false) : PageOverlayState
 
     @Immutable
     data class Failed(val message: String) : PageOverlayState
@@ -38,7 +38,11 @@ fun interface OverlayMapper {
 }
 
 @Immutable
-data class PluginOverlayBarState(val available: Boolean = false, val visible: Boolean = true)
+data class PluginOverlayBarState(
+    val available: Boolean = false,
+    val visible: Boolean = true,
+    val failedCount: Int = 0,
+)
 
 @Immutable
 data class ReaderPluginActionUi(val pluginId: String, val action: ReaderAction, val checked: Boolean)

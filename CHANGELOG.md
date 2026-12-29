@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.6.0] — 2026-12-29
+
+### Added
+- "Re-translate failed pages" button in the reader plugin toolbar (with live failed/partial count in its tooltip) and customizable `Re-translate failed pages` keyboard shortcut (`Alt+R` by default) to retry only failed or partially translated pages in the chapter, prioritizing visible pages first
+- Partial-page translation support (`OverlayResult.partial`) with a clickable top-right red retry indicator on both failed and partially translated pages
+
+## [0.8.0] — 2026-12-29
+
+### Added
+- "Re-translate failed pages" button in the reader bottom bar to retry only failed or partially translated pages in the current chapter, prioritizing visible pages first
+- Partial-page translation support (`OverlayResult.partial`, `komakit-plugin-api` `0.5.0`) and tap-to-retry on the top-right red status dot for failed and partially translated pages
+
 ## [Desktop 0.5.0] — 2026-12-28
 
 ### Added

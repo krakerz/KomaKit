@@ -37,10 +37,12 @@ class PluginOverlayControllerTest {
         var prefetchCalls = 0
         var failure: Exception? = null
         var failFirstWith: Exception? = null
+        var processPageFn: (suspend (PageContext, PageImage) -> OverlayResult)? = null
 
         override suspend fun processPage(page: PageContext, image: PageImage): OverlayResult {
             processed += page.pageIndex
             forceRefreshes += page.forceRefresh
+            processPageFn?.let { return it(page, image) }
             failFirstWith?.let {
                 failFirstWith = null
                 throw it
@@ -350,6 +352,130 @@ class PluginOverlayControllerTest {
         second.processed shouldBe listOf(0)
         val ready = flow.value.shouldBeInstanceOf<PageOverlayState.Ready>()
         ready.boxes.single().pluginId shouldBe "q"
+    }
+
+    @Test
+    fun `partial overlay result sets Ready partial true and increments failedCount`() = runTest {
+        val plugin = FakePlugin().apply {
+            processPageFn = { page, _ ->
+                OverlayResult(listOf(box("a", "text ${page.pageIndex}")), partial = true)
+            }
+        }
+        val controller = controller(plugin)
+
+        val state = settle(controller.overlay(page(0)) { context(0) })
+        advanceUntilIdle()
+
+        val ready = state.shouldBeInstanceOf<PageOverlayState.Ready>()
+        ready.partial shouldBe true
+        controller.barState.value.failedCount shouldBe 1
+    }
+
+    @Test
+    fun `retryFailedPages evicts and reruns only failed and partial pages prioritizing visible`() = runTest {
+        val attempts = mutableMapOf<Int, Int>()
+        val plugin = FakePlugin().apply {
+            processPageFn = { page, _ ->
+                val attempt = (attempts[page.pageIndex] ?: 0) + 1
+                attempts[page.pageIndex] = attempt
+                when (page.pageIndex) {
+                    0 -> OverlayResult(listOf(box("a", "ok 0")), partial = false)
+                    1 -> if (attempt == 1) {
+                        throw PluginException.Timeout("processPage")
+                    } else {
+                        OverlayResult(listOf(box("a", "recovered 1")), partial = false)
+                    }
+                    2 -> OverlayResult(listOf(box("a", "partial 2")), partial = attempt == 1)
+                    else -> OverlayResult(listOf(box("a", "ok ${page.pageIndex}")))
+                }
+            }
+        }
+        val controller = controller(plugin)
+        val pages = (0..2).map { page(it) }
+
+        pages.forEach { p -> settle(controller.overlay(p) { context(p.index) }) }
+        advanceUntilIdle()
+
+        plugin.processed shouldBe listOf(0, 1, 2)
+        controller.barState.value.failedCount shouldBe 2
+
+        plugin.processed.clear()
+        plugin.forceRefreshes.clear()
+
+        val queued = controller.retryFailedPages(
+            chapterId = 10,
+            pages = pages,
+            visibleIndices = setOf(2),
+            contextFor = { context(it.index) },
+        )
+        advanceUntilIdle()
+
+        queued shouldBe 2
+        plugin.processed shouldBe listOf(2, 1)
+        plugin.forceRefreshes shouldBe listOf(true, true)
+        controller.barState.value.failedCount shouldBe 0
+    }
+
+    @Test
+    fun `retryFailedPages returns 0 when all pages succeeded cleanly`() = runTest {
+        val plugin = FakePlugin()
+        val controller = controller(plugin)
+        val pages = listOf(page(0), page(1))
+
+        pages.forEach { p -> settle(controller.overlay(p) { context(p.index) }) }
+        advanceUntilIdle()
+        controller.barState.value.failedCount shouldBe 0
+
+        plugin.processed.clear()
+        val queued = controller.retryFailedPages(
+            chapterId = 10,
+            pages = pages,
+            contextFor = { context(it.index) },
+        )
+        advanceUntilIdle()
+
+        queued shouldBe 0
+        plugin.processed shouldHaveSize 0
+    }
+
+    @Test
+    fun `invalidatePage on partial or failed page retries with forceRefresh and clears failedCount`() = runTest {
+        var failOrPartial = true
+        val plugin = FakePlugin().apply {
+            processPageFn = { page, _ ->
+                if (page.pageIndex == 0 && failOrPartial) {
+                    throw PluginException.Timeout("processPage")
+                } else if (page.pageIndex == 1 && failOrPartial) {
+                    OverlayResult(listOf(box("a", "partial 1")), partial = true)
+                } else {
+                    OverlayResult(listOf(box("a", "ok ${page.pageIndex}")), partial = false)
+                }
+            }
+        }
+        val controller = controller(plugin)
+        val flow0 = controller.overlay(page(0)) { context(0) }
+        val flow1 = controller.overlay(page(1)) { context(1) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow0.collect {} }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow1.collect {} }
+        advanceUntilIdle()
+
+        flow0.value.shouldBeInstanceOf<PageOverlayState.Failed>()
+        (flow1.value as PageOverlayState.Ready).partial shouldBe true
+        controller.barState.value.failedCount shouldBe 2
+
+        failOrPartial = false
+        plugin.forceRefreshes.clear()
+
+        controller.invalidatePage(chapterId = 10, pageIndex = 0)
+        advanceUntilIdle()
+        (flow0.value as PageOverlayState.Ready).partial shouldBe false
+        controller.barState.value.failedCount shouldBe 1
+
+        controller.invalidatePage(chapterId = 10, pageIndex = 1)
+        advanceUntilIdle()
+        (flow1.value as PageOverlayState.Ready).partial shouldBe false
+        controller.barState.value.failedCount shouldBe 0
+        plugin.forceRefreshes shouldBe listOf(true, true)
     }
 
     private companion object {

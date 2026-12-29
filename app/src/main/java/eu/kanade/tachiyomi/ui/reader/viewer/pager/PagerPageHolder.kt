@@ -463,7 +463,12 @@ class PagerPageHolder(
                 viewer.activity.viewModel.pluginOverlay.prefetchProgress,
             ) { state, showBorders, prefetchProgress -> Triple(state, showBorders, prefetchProgress) }
                 .collect { (state, showBorders, prefetchProgress) ->
-                    setPluginOverlay(state, showBorders, prefetchProgress)
+                    setPluginOverlay(
+                        state,
+                        showBorders,
+                        prefetchProgress,
+                        onRetryOverlay = { viewer.activity.viewModel.retryPluginPage(page) },
+                    )
                 }
         }
     }

@@ -75,9 +75,7 @@ class PluginOverlayController(
         .flatMapLatest { handlesFor(it) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val barState: StateFlow<PluginOverlayBarState> = combine(handles, visible) { current, shown ->
-        PluginOverlayBarState(available = current.isNotEmpty(), visible = shown)
-    }.stateIn(scope, SharingStarted.Eagerly, PluginOverlayBarState())
+    private val activeChapterId = MutableStateFlow<Long?>(null)
 
     private val lock = Any()
 
@@ -92,6 +90,32 @@ class PluginOverlayController(
     private var lastWindow: List<String> = emptyList()
     private var chapterPrefetchJob: Job? = null
     private var activeChapterPrefetchId: Long? = null
+
+    val barState: StateFlow<PluginOverlayBarState> = combine(
+        handles,
+        visible,
+        suppressedPlugins,
+        version,
+        activeChapterId,
+    ) { current, shown, suppressed, _, chapterId ->
+        val activeIds = current.asSequence().map { it.id }.filterNot { it in suppressed }.toSet()
+        val failedCount = if (activeIds.isEmpty()) {
+            0
+        } else {
+            synchronized(lock) {
+                cache.entries.asSequence()
+                    .filter { (key, entry) ->
+                        key.pluginId in activeIds &&
+                            (chapterId == null || key.chapterId == chapterId) &&
+                            entry.needsRetry
+                    }
+                    .map { (key, _) -> key.chapterId to key.pageIndex }
+                    .distinct()
+                    .count()
+            }
+        }
+        PluginOverlayBarState(available = current.isNotEmpty(), visible = shown, failedCount = failedCount)
+    }.stateIn(scope, SharingStarted.Eagerly, PluginOverlayBarState())
 
     fun setContentType(type: ContentType) {
         contentType.value = type
@@ -163,6 +187,7 @@ class PluginOverlayController(
         contextFor: (ReaderPage) -> PageContext?,
     ) {
         if (pages.isEmpty()) return
+        activeChapterId.value = chapterId
         if (chapterId == activeChapterPrefetchId && chapterPrefetchJob?.isActive == true) return
         chapterPrefetchJob?.cancel()
         activeChapterPrefetchId = chapterId
@@ -256,11 +281,112 @@ class PluginOverlayController(
         return updated
     }
 
+    /**
+     * Evicts and re-processes only failed or partially translated pages for [chapterId] across
+     * active (non-suppressed) overlay plugins, prioritizing [visibleIndices] first.
+     * Returns the number of distinct failed/partial pages queued.
+     */
+    fun retryFailedPages(
+        chapterId: Long,
+        pages: List<ReaderPage>,
+        visibleIndices: Set<Int> = emptySet(),
+        contextFor: (ReaderPage) -> PageContext?,
+    ): Int {
+        activeChapterId.value = chapterId
+        val suppressed = suppressedPlugins.value
+        val activeHandles = handles.value.filterNot { it.id in suppressed }
+        if (activeHandles.isEmpty()) return 0
+        val handlesById = activeHandles.associateBy { it.id }
+
+        val oldEntries = ArrayList<Cached>()
+        val retryKeysByPage = LinkedHashMap<Int, MutableList<PluginHandle<ReaderOverlayPlugin>>>()
+        synchronized(lock) {
+            val matchingKeys = cache.entries
+                .filter { (key, entry) ->
+                    key.chapterId == chapterId &&
+                        key.pluginId in handlesById &&
+                        entry.needsRetry
+                }
+                .map { it.key }
+            if (matchingKeys.isEmpty()) return 0
+            for (key in matchingKeys) {
+                cache.remove(key)?.let(oldEntries::add)
+                forceRefreshKeys.add(key)
+                val handle = handlesById[key.pluginId] ?: continue
+                retryKeysByPage.getOrPut(key.pageIndex) { ArrayList() }.add(handle)
+            }
+        }
+        dropCachedEntries(oldEntries)
+
+        val retryPageIndices = retryKeysByPage.keys
+        val pagesByIndex = pages.associateBy { it.index }
+        val orderedIndices = retryPageIndices.sortedWith(
+            compareBy<Int> { if (it in visibleIndices) 0 else 1 }.thenBy { it },
+        )
+        val work = orderedIndices.flatMap { pageIndex ->
+            val page = pagesByIndex[pageIndex] ?: return@flatMap emptyList()
+            retryKeysByPage[pageIndex].orEmpty().map { handle -> handle to page }
+        }
+
+        // Bump version so currently subscribed visible pageFlows immediately re-request with forceRefresh = true.
+        version.update { it + 1 }
+
+        if (work.isNotEmpty()) {
+            chapterPrefetchJob?.cancel()
+            activeChapterPrefetchId = null
+            lateinit var launched: Job
+            launched = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                try {
+                    val total = work.size
+                    val completed = AtomicInteger(0)
+                    mutablePrefetchProgress.value = PrefetchProgress(0, total)
+                    val concurrency = Semaphore(CHAPTER_PREFETCH_CONCURRENCY)
+                    val startedJobs = ArrayList<Job>(work.size)
+                    try {
+                        coroutineScope {
+                            work.map { (handle, page) ->
+                                async {
+                                    concurrency.withPermit {
+                                        if (ensurePageStream(page)) {
+                                            val ctx = contextFor(page)
+                                            if (ctx != null) {
+                                                val isVisible = page.index in visibleIndices
+                                                val job = request(handle, page, ctx, visible = isVisible)
+                                                if (job != null) {
+                                                    synchronized(startedJobs) { startedJobs.add(job) }
+                                                    job.join()
+                                                }
+                                            }
+                                        }
+                                        val done = completed.incrementAndGet()
+                                        mutablePrefetchProgress.value = PrefetchProgress(done, total)
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    } catch (e: CancellationException) {
+                        synchronized(startedJobs) { startedJobs.toList() }.forEach { it.cancel() }
+                        throw e
+                    }
+                } finally {
+                    if (currentCoroutineContext()[Job] === launched) {
+                        mutablePrefetchProgress.value = null
+                    }
+                }
+            }
+            chapterPrefetchJob = launched
+            launched.start()
+        }
+
+        return retryPageIndices.size
+    }
+
     /** Cancels running jobs, recycles bitmaps and empties the cache. */
     fun clear() {
         chapterPrefetchJob?.cancel()
         chapterPrefetchJob = null
         activeChapterPrefetchId = null
+        activeChapterId.value = null
         mutablePrefetchProgress.value = null
         val old = synchronized(lock) {
             val values = cache.values.toList()
@@ -365,11 +491,14 @@ class PluginOverlayController(
             current.map { cache[OverlayPageKey(it.id, ctx.chapterId, ctx.pageIndex)] }
         }
         val boxes = results.filterIsInstance<Cached.Done>().flatMap { it.boxes }
+        val anyRunningOrMissing = results.any { it == null || it is Cached.Running }
+        val anyNeedsRetry = results.any { it?.needsRetry == true }
         return when {
-            boxes.isNotEmpty() -> PageOverlayState.Ready(boxes)
-            results.any { it == null || it is Cached.Running } -> PageOverlayState.Processing
-            results.all { it is Cached.Failed } ->
-                PageOverlayState.Failed((results.first() as Cached.Failed).message)
+            boxes.isNotEmpty() -> PageOverlayState.Ready(boxes, partial = !anyRunningOrMissing && anyNeedsRetry)
+            anyRunningOrMissing -> PageOverlayState.Processing
+            results.any { it is Cached.Failed } ->
+                PageOverlayState.Failed(results.filterIsInstance<Cached.Failed>().first().message)
+            anyNeedsRetry -> PageOverlayState.Ready(emptyList(), partial = true)
             else -> PageOverlayState.Ready(emptyList())
         }
     }
@@ -442,7 +571,7 @@ class PluginOverlayController(
             bytes += (mask?.allocationByteCount ?: 0) + (patch?.allocationByteCount ?: 0)
             RenderBox(pluginId, key, box, mask, patch)
         }
-        return Cached.Done(ctx, boxes, bytes)
+        return Cached.Done(ctx, boxes, bytes, partial = result.partial)
     }
 
     private fun store(key: OverlayPageKey, result: Cached) {
@@ -469,9 +598,17 @@ class PluginOverlayController(
     private sealed interface Cached {
         class Running(val job: Job) : Cached
 
-        data class Done(val context: PageContext, val boxes: List<RenderBox>, val bytes: Long) : Cached
+        data class Done(
+            val context: PageContext,
+            val boxes: List<RenderBox>,
+            val bytes: Long,
+            val partial: Boolean = false,
+        ) : Cached
 
         data class Failed(val message: String) : Cached
+
+        val needsRetry: Boolean
+            get() = this is Failed || (this is Done && partial)
     }
 
     /** Per plugin: at most [PERMITS] concurrent calls, and prefetch waits while a visible page is queued. */

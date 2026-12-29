@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderItem
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.plugin.findPluginOverlayHit
+import eu.kanade.tachiyomi.ui.reader.plugin.findPluginOverlayRetry
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import kotlinx.coroutines.MainScope
@@ -119,6 +120,10 @@ abstract class PagerViewer(
         pager.adapter = adapter
         pager.addOnPageChangeListener(pagerListener)
         pager.tapListener = tap@{ event ->
+            pager.findPluginOverlayRetry(event.x, event.y)?.let {
+                it()
+                return@tap
+            }
             pager.findPluginOverlayHit(event.x, event.y)?.let {
                 activity.viewModel.openPluginBox(it)
                 return@tap

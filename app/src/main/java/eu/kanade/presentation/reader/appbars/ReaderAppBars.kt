@@ -107,6 +107,7 @@ fun ReaderAppBars(
     onClickShiftPage: () -> Unit,
     pluginOverlay: PluginOverlayBarState,
     onTogglePluginOverlay: () -> Unit,
+    onRetryFailedPluginPages: () -> Unit = {},
     pluginActions: ImmutableList<ReaderPluginActionUi>,
     onPluginAction: (ReaderPluginActionUi) -> Unit,
     // SY <--
@@ -300,6 +301,7 @@ fun ReaderAppBars(
                     onClickShiftPage = onClickShiftPage,
                     pluginOverlay = pluginOverlay,
                     onTogglePluginOverlay = onTogglePluginOverlay,
+                    onRetryFailedPluginPages = onRetryFailedPluginPages,
                     pluginActions = pluginActions,
                     onPluginAction = onPluginAction,
                     // SY <--

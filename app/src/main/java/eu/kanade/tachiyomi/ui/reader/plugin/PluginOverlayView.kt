@@ -104,6 +104,18 @@ class PluginOverlayView(context: Context) : View(context) {
         return ready.boxes.lastOrNull { box -> mapNormalized(box.box.rect, rect) && rect.contains(x, y) }
     }
 
+    fun hitTestRetryDot(x: Float, y: Float): Boolean {
+        if (prefetchProgress != null || width <= 0 || height <= 0) return false
+        val isRetryable = state is PageOverlayState.Failed || (state as? PageOverlayState.Ready)?.partial == true
+        if (!isRetryable) return false
+        val cx = width - 16f * density
+        val cy = 16f * density
+        val hitRadius = 24f * density
+        val dx = x - cx
+        val dy = y - cy
+        return dx * dx + dy * dy <= hitRadius * hitRadius
+    }
+
     fun redraw() = invalidate()
 
     override fun onDraw(canvas: Canvas) {
@@ -128,6 +140,8 @@ class PluginOverlayView(context: Context) : View(context) {
                 if (prefetchProgress != null) {
                     drawStatusDot(canvas, ACCENT_LIGHT_BLUE)
                     drawCompactProgressRing(canvas)
+                } else if (current.partial) {
+                    drawStatusDot(canvas, FAILED_DOT_COLOR)
                 }
             }
         }

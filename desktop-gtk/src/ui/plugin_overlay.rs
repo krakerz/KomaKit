@@ -425,8 +425,14 @@ impl ReaderRenderHook {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PageStatus {
     Processing,
-    Done,
+    Done { partial: bool },
     Failed,
+}
+
+impl PageStatus {
+    const fn needs_retry(self) -> bool {
+        matches!(self, Self::Failed | Self::Done { partial: true })
+    }
 }
 
 #[derive(Clone)]
@@ -466,6 +472,24 @@ fn ordered_retranslate_indices(total: usize, visible: &[usize]) -> Vec<usize> {
             ordered.push(idx);
         }
     }
+    ordered
+}
+
+fn ordered_failed_retranslate_indices(failed_indices: &[usize], visible: &[usize]) -> Vec<usize> {
+    let failed_set: HashSet<usize> = failed_indices.iter().copied().collect();
+    let mut ordered = Vec::with_capacity(failed_set.len());
+    let mut seen = HashSet::with_capacity(failed_set.len());
+    for &idx in visible {
+        if failed_set.contains(&idx) && seen.insert(idx) {
+            ordered.push(idx);
+        }
+    }
+    let mut remaining: Vec<usize> = failed_set
+        .into_iter()
+        .filter(|idx| !seen.contains(idx))
+        .collect();
+    remaining.sort_unstable();
+    ordered.extend(remaining);
     ordered
 }
 
@@ -557,12 +581,17 @@ struct OverlayJob {
     on_done: Box<dyn FnOnce(OverlayJobOutcome) + Send>,
 }
 
+struct DecodedOverlayPage {
+    boxes: Vec<DecodedOverlayBox>,
+    partial: bool,
+}
+
 struct OverlayJobOutcome {
     package_name: String,
     chapter_id: i64,
     page_index: usize,
     cancelled: bool,
-    result: anyhow::Result<Vec<DecodedOverlayBox>>,
+    result: anyhow::Result<DecodedOverlayPage>,
 }
 
 struct SchedState {
@@ -815,7 +844,10 @@ fn run_overlay_job(job: OverlayJob) {
             chapter_id: job.chapter_id,
             page_index: job.page_index,
             cancelled: true,
-            result: Ok(Vec::new()),
+            result: Ok(DecodedOverlayPage {
+                boxes: Vec::new(),
+                partial: false,
+            }),
         });
         return;
     }
@@ -877,8 +909,9 @@ fn run_overlay_job(job: OverlayJob) {
 fn decode_overlay_result(
     result_json: &str,
     payload_path: Option<&str>,
-) -> anyhow::Result<Vec<DecodedOverlayBox>> {
+) -> anyhow::Result<DecodedOverlayPage> {
     let parsed: OverlayResult = serde_json::from_str(result_json)?;
+    let partial = parsed.partial;
     let payload_bytes = match payload_path {
         Some(p) if !p.is_empty() => std::fs::read(p).ok(),
         _ => None,
@@ -907,7 +940,10 @@ fn decode_overlay_result(
             patch,
         });
     }
-    Ok(out)
+    Ok(DecodedOverlayPage {
+        boxes: out,
+        partial,
+    })
 }
 
 struct SessionJob {
@@ -978,6 +1014,7 @@ pub(super) struct ReaderPluginCoordinator {
     toggled_overrides: RefCell<HashMap<(String, String), bool>>,
     overlays_visible: Cell<bool>,
     eye_btn: RefCell<Option<gtk4::ToggleButton>>,
+    retranslate_failed_btn: RefCell<Option<gtk4::Button>>,
     lru: Rc<Mutex<OverlayLruCache>>,
     page_states: RefCell<HashMap<LruKey, PageStatus>>,
     page_meta: RefCell<HashMap<usize, PageMeta>>,
@@ -1022,6 +1059,7 @@ impl ReaderPluginCoordinator {
             toggled_overrides: RefCell::new(HashMap::new()),
             overlays_visible: Cell::new(true),
             eye_btn: RefCell::new(None),
+            retranslate_failed_btn: RefCell::new(None),
             lru: Rc::new(Mutex::new(OverlayLruCache::new(
                 LRU_MAX_ENTRIES,
                 LRU_MAX_BYTES,
@@ -1098,6 +1136,7 @@ impl ReaderPluginCoordinator {
         self.retranslate_batch_total.set(0);
         self.last_prefetch_window.borrow_mut().clear();
         self.prefetch_progress.set((0, 0));
+        self.update_failed_button_state();
 
         let sess = PluginSessionContext {
             content_type,
@@ -1391,6 +1430,7 @@ impl ReaderPluginCoordinator {
                                     .suppressed_plugins
                                     .borrow_mut()
                                     .remove(&entry.plugin.package_name);
+                                coord.update_failed_button_state();
                                 coord.request_visible_pages(false);
                                 coord.active_prefetch_chapter_id.set(0);
                                 coord.start_chapter_prefetch();
@@ -1406,6 +1446,7 @@ impl ReaderPluginCoordinator {
 
     pub(super) fn rebuild_plugin_bar(self: &Rc<Self>) {
         self.eye_btn.replace(None);
+        self.retranslate_failed_btn.replace(None);
         while let Some(c) = self.plugin_bar.first_child() {
             self.plugin_bar.remove(&c);
         }
@@ -1467,6 +1508,7 @@ impl ReaderPluginCoordinator {
                             // D5: turning OFF suppresses and cancels immediately.
                             coord.suppressed_plugins.borrow_mut().insert(pkg.clone());
                             coord.scheduler.cancel_plugin(&sc, &pkg);
+                            coord.update_failed_button_state();
                             coord.redraw_all_pages();
                             spawn_bg(
                                 move || {
@@ -1517,6 +1559,7 @@ impl ReaderPluginCoordinator {
                                     match res {
                                         Ok(_) => {
                                             coord.suppressed_plugins.borrow_mut().remove(&pkg_done);
+                                            coord.update_failed_button_state();
                                             if is_ov {
                                                 coord.request_visible_pages(false);
                                                 coord.active_prefetch_chapter_id.set(0);
@@ -1641,6 +1684,23 @@ impl ReaderPluginCoordinator {
             });
             self.plugin_bar.append(&refresh_btn);
 
+            let retranslate_failed_btn = gtk4::Button::builder()
+                .icon_name("kk-retry-symbolic")
+                .css_classes(["flat"])
+                .tooltip_text("Re-translate failed pages")
+                .focus_on_click(false)
+                .build();
+            let weak = Rc::downgrade(self);
+            retranslate_failed_btn.connect_clicked(move |_| {
+                if let Some(coord) = weak.upgrade() {
+                    coord.retranslate_failed_pages();
+                }
+            });
+            self.plugin_bar.append(&retranslate_failed_btn);
+            self.retranslate_failed_btn
+                .replace(Some(retranslate_failed_btn));
+            self.update_failed_button_state();
+
             let retranslate_all_btn = gtk4::Button::builder()
                 .icon_name("kk-refresh-symbolic")
                 .css_classes(["flat"])
@@ -1679,6 +1739,50 @@ impl ReaderPluginCoordinator {
             .any(|p| !suppressed.contains(&p.package_name))
     }
 
+    fn retryable_page_indices(&self) -> Vec<usize> {
+        let total = self.current_pages.borrow().len();
+        if total == 0 {
+            return Vec::new();
+        }
+        let ch_id = self.current_chapter_id.get();
+        let suppressed = self.suppressed_plugins.borrow();
+        let active_pkgs: Vec<String> = self
+            .overlay_plugins
+            .borrow()
+            .iter()
+            .filter(|p| !suppressed.contains(&p.package_name))
+            .map(|p| p.package_name.clone())
+            .collect();
+        drop(suppressed);
+        if active_pkgs.is_empty() {
+            return Vec::new();
+        }
+        let states = self.page_states.borrow();
+        let mut failed = Vec::new();
+        for idx in 0..total {
+            if active_pkgs.iter().any(|pkg| {
+                states
+                    .get(&(pkg.clone(), ch_id, idx))
+                    .is_some_and(|s| s.needs_retry())
+            }) {
+                failed.push(idx);
+            }
+        }
+        failed
+    }
+
+    fn update_failed_button_state(&self) {
+        let Some(btn) = self.retranslate_failed_btn.borrow().clone() else {
+            return;
+        };
+        let count = self.retryable_page_indices().len();
+        if count > 0 {
+            btn.set_tooltip_text(Some(&format!("Re-translate failed pages ({count})")));
+        } else {
+            btn.set_tooltip_text(Some("Re-translate failed pages"));
+        }
+    }
+
     /// Re-runs active translation overlay plugins on every page in the current chapter,
     /// prioritizing currently visible pages first.
     pub(super) fn retranslate_all_pages(self: &Rc<Self>) {
@@ -1715,7 +1819,7 @@ impl ReaderPluginCoordinator {
         for idx in ordered {
             let is_visible = visible_set.contains(&idx);
             if self.page_meta.borrow().contains_key(&idx) {
-                self.request_page_for_active_plugins(idx, is_visible, true);
+                self.request_page_for_active_plugins(idx, is_visible, true, false);
             } else {
                 to_resolve.push((idx, pages[idx].clone(), is_visible));
             }
@@ -1723,7 +1827,61 @@ impl ReaderPluginCoordinator {
         if to_resolve.is_empty() {
             return;
         }
-        self.resolve_and_request_pages(to_resolve, total, true);
+        self.resolve_and_request_pages(to_resolve, total, true, false);
+    }
+
+    /// Re-runs active translation overlay plugins on failed or partial pages in the
+    /// current chapter, prioritizing currently visible ones first.
+    pub(super) fn retranslate_failed_pages(self: &Rc<Self>) {
+        if !self.has_active_overlay_plugin() {
+            self.ctx.toast("No active translation plugin");
+            return;
+        }
+        let failed = self.retryable_page_indices();
+        if failed.is_empty() {
+            self.ctx.toast("No failed pages to retry");
+            return;
+        }
+        let pages = self.current_pages.borrow().clone();
+        let total = pages.len();
+        let visible: Vec<usize> = self
+            .visible_pages
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|&idx| idx < total)
+            .collect();
+        let ordered = ordered_failed_retranslate_indices(&failed, &visible);
+        let visible_set: HashSet<usize> = visible.into_iter().collect();
+        let count = ordered.len();
+
+        {
+            let mut rem = self.retranslate_batch_remaining.borrow_mut();
+            rem.clear();
+            rem.extend(ordered.iter().copied());
+        }
+        self.retranslate_batch_total.set(count);
+        self.prefetch_progress.set((0, count));
+        let msg = if count == 1 {
+            "Retrying 1 failed page…".to_string()
+        } else {
+            format!("Retrying {count} failed pages…")
+        };
+        self.ctx.toast(&msg);
+
+        let mut to_resolve = Vec::new();
+        for idx in ordered {
+            let is_visible = visible_set.contains(&idx);
+            if self.page_meta.borrow().contains_key(&idx) {
+                self.request_page_for_active_plugins(idx, is_visible, true, true);
+            } else {
+                to_resolve.push((idx, pages[idx].clone(), is_visible));
+            }
+        }
+        if to_resolve.is_empty() {
+            return;
+        }
+        self.resolve_and_request_pages(to_resolve, total, true, true);
     }
 
     fn start_chapter_prefetch(self: &Rc<Self>) {
@@ -1812,13 +1970,13 @@ impl ReaderPluginCoordinator {
         for idx in ordered {
             let is_visible = visible_set.contains(&idx);
             if self.page_meta.borrow().contains_key(&idx) {
-                self.request_page_for_active_plugins(idx, is_visible, false);
+                self.request_page_for_active_plugins(idx, is_visible, false, false);
             } else {
                 to_resolve.push((idx, pages[idx].clone(), is_visible));
             }
         }
         if !to_resolve.is_empty() {
-            self.resolve_and_request_pages(to_resolve, total, false);
+            self.resolve_and_request_pages(to_resolve, total, false, false);
         }
     }
 
@@ -1827,6 +1985,7 @@ impl ReaderPluginCoordinator {
         to_resolve: Vec<(usize, PageItem, bool)>,
         total: usize,
         force_refresh: bool,
+        only_retryable: bool,
     ) {
         let Some(source) = self.page_source.borrow().clone() else {
             for (idx, _, _) in to_resolve {
@@ -1893,7 +2052,12 @@ impl ReaderPluginCoordinator {
                                 );
                             }
                         }
-                        coord.request_page_for_active_plugins(idx, is_visible, force_refresh);
+                        coord.request_page_for_active_plugins(
+                            idx,
+                            is_visible,
+                            force_refresh,
+                            only_retryable,
+                        );
                     }
                     Ok(ResolveOutcome::Failed { idx }) => {
                         coord.mark_batch_page_finished(idx);
@@ -1996,7 +2160,7 @@ impl ReaderPluginCoordinator {
             },
         );
         let force = self.pending_force_refresh.borrow_mut().remove(&page_index);
-        self.request_page_for_active_plugins(page_index, true, force);
+        self.request_page_for_active_plugins(page_index, true, force, false);
         canvas.queue_draw();
     }
 
@@ -2019,7 +2183,7 @@ impl ReaderPluginCoordinator {
             if force_refresh && !self.page_meta.borrow().contains_key(idx) {
                 self.pending_force_refresh.borrow_mut().insert(*idx);
             } else {
-                self.request_page_for_active_plugins(*idx, true, force_refresh);
+                self.request_page_for_active_plugins(*idx, true, force_refresh, false);
             }
         }
         // In paged mode, prefetch up to next 3 pages if already registered.
@@ -2027,7 +2191,7 @@ impl ReaderPluginCoordinator {
             let total = self.current_pages.borrow().len();
             for next in (last + 1)..=(last + PAGED_PREFETCH_AHEAD).min(total.saturating_sub(1)) {
                 if self.page_meta.borrow().contains_key(&next) {
-                    self.request_page_for_active_plugins(next, false, false);
+                    self.request_page_for_active_plugins(next, false, false, false);
                 }
             }
         }
@@ -2102,6 +2266,7 @@ impl ReaderPluginCoordinator {
         page_index: usize,
         visible: bool,
         force_refresh: bool,
+        only_retryable: bool,
     ) {
         let meta = {
             let map = self.page_meta.borrow();
@@ -2131,6 +2296,15 @@ impl ReaderPluginCoordinator {
                 continue;
             }
             let key = (pkg.clone(), ch_id, page_index);
+            if only_retryable
+                && !self
+                    .page_states
+                    .borrow()
+                    .get(&key)
+                    .is_some_and(|s| s.needs_retry())
+            {
+                continue;
+            }
             if !force_refresh {
                 let cached = self
                     .lru
@@ -2215,16 +2389,22 @@ impl ReaderPluginCoordinator {
             ) {
                 self.page_states.borrow_mut().remove(&key);
             }
+            self.update_failed_button_state();
             self.redraw_page(outcome.page_index);
             return;
         }
         match outcome.result {
-            Ok(boxes) => {
+            Ok(page) => {
                 self.lru
                     .lock()
                     .expect("lru poisoned")
-                    .insert(key.clone(), boxes);
-                self.page_states.borrow_mut().insert(key, PageStatus::Done);
+                    .insert(key.clone(), page.boxes);
+                self.page_states.borrow_mut().insert(
+                    key,
+                    PageStatus::Done {
+                        partial: page.partial,
+                    },
+                );
             }
             Err(err) => {
                 tracing::warn!(
@@ -2232,11 +2412,13 @@ impl ReaderPluginCoordinator {
                     key.0,
                     outcome.page_index + 1
                 );
+                self.lru.lock().expect("lru poisoned").remove(&key);
                 self.page_states
                     .borrow_mut()
                     .insert(key, PageStatus::Failed);
             }
         }
+        self.update_failed_button_state();
         self.mark_batch_page_finished(outcome.page_index);
         self.redraw_page(outcome.page_index);
     }
@@ -2302,8 +2484,7 @@ impl ReaderPluginCoordinator {
         let suppressed = self.suppressed_plugins.borrow().clone();
         let states = self.page_states.borrow();
         let mut any_processing = false;
-        let mut any_failed = false;
-        let mut any_boxes = false;
+        let mut any_retryable = false;
         let mut collected: Vec<(String, Vec<DecodedOverlayBox>)> = Vec::new();
         {
             let mut lru = self.lru.lock().expect("lru poisoned");
@@ -2314,13 +2495,10 @@ impl ReaderPluginCoordinator {
                 let key = (p.package_name.clone(), ch_id, page_index);
                 match states.get(&key) {
                     Some(PageStatus::Processing) => any_processing = true,
-                    Some(PageStatus::Failed) => any_failed = true,
+                    Some(status) if status.needs_retry() => any_retryable = true,
                     _ => {}
                 }
                 if let Some(boxes) = lru.get_cloned(&key) {
-                    if !boxes.is_empty() {
-                        any_boxes = true;
-                    }
                     collected.push((p.package_name.clone(), boxes));
                 }
             }
@@ -2351,7 +2529,7 @@ impl ReaderPluginCoordinator {
         let (prefetch_done, prefetch_total) = self.prefetch_progress.get();
         let prefetch_active = prefetch_total > 0 && prefetch_done < prefetch_total;
         let mut failed_dot_center = None;
-        if img_rect.w >= 48.0 && (any_processing || prefetch_active || (any_failed && !any_boxes)) {
+        if img_rect.w >= 48.0 && (any_processing || prefetch_active || any_retryable) {
             let cx = img_rect.x + img_rect.w - 16.0;
             let cy = img_rect.y + 16.0;
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.45);
@@ -2389,7 +2567,9 @@ impl ReaderPluginCoordinator {
                 .is_some_and(|meta| is_failed_dot_hit(meta.failed_dot_center, x, y))
         };
         if failed_hit {
-            self.request_page_for_active_plugins(page_index, true, true);
+            self.request_page_for_active_plugins(page_index, true, true, false);
+            self.ctx
+                .toast(&format!("Retrying page {}…", page_index + 1));
             return true;
         }
         if !self.overlays_visible.get() {
@@ -3030,6 +3210,46 @@ mod tests {
         );
         assert_eq!(ordered_retranslate_indices(0, &[0, 1]), Vec::<usize>::new());
         assert_eq!(ordered_retranslate_indices(3, &[]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn ordered_failed_retranslate_indices_prioritizes_visible_and_dedups() {
+        assert_eq!(
+            ordered_failed_retranslate_indices(&[5, 1, 3, 2], &[3, 3, 4, 2]),
+            vec![3, 2, 1, 5]
+        );
+        assert_eq!(
+            ordered_failed_retranslate_indices(&[4, 0, 2], &[]),
+            vec![0, 2, 4]
+        );
+        assert_eq!(
+            ordered_failed_retranslate_indices(&[], &[0, 1]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            ordered_failed_retranslate_indices(&[2, 2, 5], &[5]),
+            vec![5, 2]
+        );
+    }
+
+    #[test]
+    fn page_status_needs_retry() {
+        assert!(!PageStatus::Processing.needs_retry());
+        assert!(!PageStatus::Done { partial: false }.needs_retry());
+        assert!(PageStatus::Done { partial: true }.needs_retry());
+        assert!(PageStatus::Failed.needs_retry());
+    }
+
+    #[test]
+    fn decode_overlay_result_preserves_partial_flag() {
+        let full = decode_overlay_result(r#"{"boxes":[]}"#, None).expect("decode full");
+        assert!(!full.partial);
+        assert!(full.boxes.is_empty());
+
+        let partial =
+            decode_overlay_result(r#"{"boxes":[],"partial":true}"#, None).expect("decode partial");
+        assert!(partial.partial);
+        assert!(partial.boxes.is_empty());
     }
 
     #[test]

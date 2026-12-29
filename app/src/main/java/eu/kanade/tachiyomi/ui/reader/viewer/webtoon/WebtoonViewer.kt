@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.plugin.findPluginOverlayHit
+import eu.kanade.tachiyomi.ui.reader.plugin.findPluginOverlayRetry
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
@@ -133,6 +134,10 @@ class WebtoonViewer(
             },
         )
         recycler.tapListener = tap@{ event ->
+            recycler.findPluginOverlayRetry(event.x, event.y)?.let {
+                it()
+                return@tap
+            }
             recycler.findPluginOverlayHit(event.x, event.y)?.let {
                 activity.viewModel.openPluginBox(it)
                 return@tap

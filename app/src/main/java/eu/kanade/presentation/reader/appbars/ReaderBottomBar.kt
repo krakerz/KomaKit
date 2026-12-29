@@ -62,6 +62,7 @@ fun ReaderBottomBar(
     onClickShiftPage: () -> Unit,
     pluginOverlay: PluginOverlayBarState,
     onTogglePluginOverlay: () -> Unit,
+    onRetryFailedPluginPages: () -> Unit = {},
     pluginActions: ImmutableList<ReaderPluginActionUi>,
     onPluginAction: (ReaderPluginActionUi) -> Unit,
     // SY <--
@@ -202,6 +203,17 @@ fun ReaderBottomBar(
                     imageVector = LucideIcons.Layers,
                     contentDescription = stringResource(KMR.strings.plugin_overlay_toggle),
                     tint = if (pluginOverlay.visible) iconColor else iconColor.copy(alpha = 0.38f),
+                )
+            }
+            IconButton(onClick = onRetryFailedPluginPages) {
+                Icon(
+                    imageVector = LucideIcons.RotateCcw,
+                    contentDescription = stringResource(KMR.strings.plugin_overlay_retry_failed),
+                    tint = if (pluginOverlay.failedCount > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        iconColor.copy(alpha = 0.38f)
+                    },
                 )
             }
         }
