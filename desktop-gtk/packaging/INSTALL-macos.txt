@@ -9,12 +9,12 @@ KomaKit Desktop - macOS (Apple Silicon)
    will block double-clicking the first time. Either:
    - Right-click KomaKit.app in Finder and choose Open, or
    - Run in Terminal:
-       xattr -cr /Applications/KomaKit.app
+       xattr -dr com.apple.quarantine /Applications/KomaKit.app
 
 What is included
 ----------------
 - GTK 4, Libadwaita, and gdk-pixbuf runtime libraries (no Homebrew needed).
-- A minimal Java 25 runtime inside Contents/MacOS/desktop-core-sidecar/jre
+- A minimal Java 25 runtime inside Contents/Resources/desktop-core-sidecar/jre
   (no separate Java install needed).
 
 Data and logs

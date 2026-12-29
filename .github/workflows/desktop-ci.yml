@@ -214,7 +214,7 @@ jobs:
             echo "### Downloads"
             echo "- Linux x86_64: \`komakit-desktop-v${{ steps.version.outputs.version }}-linux-x86_64.tar.gz\` (unpack and run \`./install.sh\`)"
             echo "- Windows x86_64: \`komakit-desktop-v${{ steps.version.outputs.version }}-windows-x86_64.zip\` (extract and run \`komakit-gtk.exe\`)"
-            echo "- macOS (Apple Silicon): \`komakit-desktop-v${{ steps.version.outputs.version }}-macos-arm64.zip\` (unzip, drag \`KomaKit.app\` to Applications; first launch: right-click → Open or \`xattr -cr /Applications/KomaKit.app\`)"
+            echo "- macOS (Apple Silicon): \`komakit-desktop-v${{ steps.version.outputs.version }}-macos-arm64.zip\` (unzip, drag \`KomaKit.app\` to Applications; first launch: right-click → Open or \`xattr -dr com.apple.quarantine /Applications/KomaKit.app\`)"
             echo ""
             echo "All bundles include a minimal Java 25 runtime (no separate Java install needed)."
             echo ""

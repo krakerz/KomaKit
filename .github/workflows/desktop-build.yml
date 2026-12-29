@@ -632,6 +632,26 @@ jobs:
           test -f "$asset"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
+      - name: Smoke-test packaged macOS app bundle
+        if: inputs.upload
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          ditto -x -k "${{ steps.package.outputs.asset }}" "$tmp"
+          app="$tmp/KomaKit.app"
+          test -x "$app/Contents/MacOS/komakit-gtk"
+          test -f "$app/Contents/Resources/.komakit-install"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          jre="$app/Contents/Resources/desktop-core-sidecar/jre"
+          sidecar="$app/Contents/Resources/desktop-core-sidecar/bin/desktop-core"
+          out="$(printf '{"id":1,"method":"ping","params":{}}\n' | \
+            env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$sidecar" sidecar)"
+          echo "$out"
+          printf '%s\n' "$out" | grep -q '"ok":true'
+          printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
+
       - name: Resolve the tree
         id: tree
         if: inputs.upload

@@ -39,7 +39,7 @@ const BACKUP_DIR_NAME: &str = ".update-old";
 /// Staging directory created beside a macOS `.app` bundle during an update.
 const MAC_STAGING_DIR_NAME: &str = ".komakit-update-staging";
 
-/// Marker file placed inside `KomaKit.app/Contents/` by `package-macos.sh`.
+/// Marker file placed inside `KomaKit.app/Contents/Resources/` by `package-macos.sh`.
 const MAC_INSTALL_MARKER: &str = ".komakit-install";
 
 /// Windows process flag that suppresses spawning a console window for `tar`.
@@ -212,6 +212,17 @@ pub fn has_url_override() -> bool {
     std::env::var_os("KOMAKIT_UPDATE_URL").is_some_and(|v| !v.is_empty())
 }
 
+fn is_macos_app_bundle(app: &Path) -> bool {
+    app.extension().is_some_and(|ext| ext == "app")
+        && (app
+            .join("Contents/Resources")
+            .join(MAC_INSTALL_MARKER)
+            .is_file()
+            || app.join("Contents").join(MAC_INSTALL_MARKER).is_file()
+            || app.join("Contents/Resources/desktop-core-sidecar").is_dir()
+            || app.join("Contents/MacOS/desktop-core-sidecar").is_dir())
+}
+
 /// Detects whether KomaKit Desktop is running from an installed bundle or source build.
 #[must_use]
 pub fn install_kind() -> InstallKind {
@@ -227,8 +238,7 @@ pub fn install_kind() -> InstallKind {
             path.ancestors()
                 .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
         })
-        && (app.join("Contents").join(MAC_INSTALL_MARKER).is_file()
-            || app.join("Contents/MacOS/desktop-core-sidecar").is_dir())
+        && is_macos_app_bundle(app)
     {
         return InstallKind::MacApp(app.to_path_buf());
     }
@@ -1187,6 +1197,36 @@ mod tests {
 
         assert!(!base.join(BACKUP_DIR_NAME).exists());
         assert!(!base.join(STAGING_DIR_NAME).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_macos_app_bundle_detects_resources_marker_and_sidecar() {
+        let base = make_temp_dir("mac-bundle-detect");
+
+        let empty_app = base.join("Empty.app");
+        fs::create_dir_all(empty_app.join("Contents/Resources")).unwrap();
+        assert!(!is_macos_app_bundle(&empty_app));
+
+        let marker_app = base.join("Marker.app");
+        fs::create_dir_all(marker_app.join("Contents/Resources")).unwrap();
+        fs::write(
+            marker_app
+                .join("Contents/Resources")
+                .join(MAC_INSTALL_MARKER),
+            b"",
+        )
+        .unwrap();
+        assert!(is_macos_app_bundle(&marker_app));
+
+        let sidecar_app = base.join("Sidecar.app");
+        fs::create_dir_all(sidecar_app.join("Contents/Resources/desktop-core-sidecar")).unwrap();
+        assert!(is_macos_app_bundle(&sidecar_app));
+
+        let not_app = base.join("NotAnApp");
+        fs::create_dir_all(not_app.join("Contents/Resources/desktop-core-sidecar")).unwrap();
+        assert!(!is_macos_app_bundle(&not_app));
+
         let _ = fs::remove_dir_all(&base);
     }
 }
