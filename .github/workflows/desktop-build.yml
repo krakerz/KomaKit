@@ -349,6 +349,7 @@ jobs:
         shell: msys2 {0}
         working-directory: desktop-gtk
         run: |
+          cargo clippy --release --locked --all-targets -- -D warnings
           cargo build --release --locked
           cargo test --release --locked
 
@@ -447,6 +448,50 @@ jobs:
           Get-Item $asset | Select-Object Name, Length
           "asset=$asset" >> $env:GITHUB_OUTPUT
 
+      - name: Smoke-test packaged Windows zip
+        if: inputs.upload
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "komakit-win-zip-smoke-$PID"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $savedJavaHome = $env:JAVA_HOME
+          $savedPath = $env:PATH
+          try {
+            & "$env:SystemRoot\System32\tar.exe" -xf "${{ steps.package.outputs.asset }}" -C $tmp
+            if ($LASTEXITCODE -ne 0) { throw "System32 tar.exe failed with exit code $LASTEXITCODE" }
+
+            $required = @(
+              "komakit-desktop\komakit-gtk.exe",
+              "komakit-desktop\libgtk-4-1.dll",
+              "komakit-desktop\libadwaita-1-0.dll",
+              "komakit-desktop\INSTALL.txt",
+              "komakit-desktop\desktop-core-sidecar\bin\desktop-core.args"
+            )
+            foreach ($rel in $required) {
+              $full = Join-Path $tmp $rel
+              if (-not (Test-Path $full)) { throw "Missing required file in zip: $rel" }
+            }
+
+            $env:JAVA_HOME = ""
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            Push-Location (Join-Path $tmp "komakit-desktop\desktop-core-sidecar")
+            try {
+              $out = '{"id":1,"method":"ping","params":{}}' | & .\jre\bin\java.exe '@bin\desktop-core.args' sidecar
+              $exit = $LASTEXITCODE
+            } finally {
+              Pop-Location
+            }
+            Write-Output $out
+            if ($exit -ne 0) { throw "Packaged sidecar ping exited with code $exit" }
+            if (-not ($out -match '"ok"\s*:\s*true')) { throw "Packaged sidecar ping missing ok:true: $out" }
+            if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Packaged sidecar ping missing javaVersion 25.x: $out" }
+          } finally {
+            $env:JAVA_HOME = $savedJavaHome
+            $env:PATH = $savedPath
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+          }
+
       # On its own line, so a failing git fails the step instead of naming the
       # artifact without a tree. Git Bash: MSYS2 has no git.
       - name: Resolve the tree
@@ -501,52 +546,9 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ steps.gradle.outputs.cache-primary-key }}
 
-  probe-macos:
-    name: Probe cache (macOS)
-    if: inputs.skip-if-cached
-    runs-on: macos-15
-    outputs:
-      cache-hit: ${{ steps.gradle.outputs.cache-hit == 'true' && steps.rust.outputs.cache-hit == 'true' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          submodules: true # plugin-api
-
-      # Same key as the macos job below.
-      - name: Look up Gradle
-        id: gradle
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          lookup-only: true
-          key: gradle-desktop-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
-
-      - name: Install Rust toolchain
-        run: |
-          brew update
-          brew install rust
-
-      - name: Put the full toolchain version in the cache key
-        run: echo "RUST_CACHE_TOOLCHAIN=$(rustc -vV | tr '\n' ' ')" >> "$GITHUB_ENV"
-
-      # Same rust-cache inputs as the macos job below.
-      - name: Look up the Rust cache
-        id: rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop-gtk
-          shared-key: desktop-macos-release
-          lookup-only: true
-          save-if: false
-
   macos:
     name: Desktop (macOS arm64)
-    needs: probe-macos
-    # Runs when the probe is skipped (normal builds) or missed.
-    if: ${{ !cancelled() && needs.probe-macos.outputs.cache-hit != 'true' }}
+    if: ${{ !inputs.skip-if-cached }}
     runs-on: macos-15
     steps:
       - name: Checkout repository

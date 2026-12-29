@@ -159,6 +159,7 @@ pub fn open_update_dialog(ctx: &AppCtx, kind: InstallKind, info: UpdateInfo) {
         let kind_bg = kind.clone();
         let info_bg = info.clone();
         let progress_bg = Arc::clone(&progress);
+        let sidecar_bg = ctx_c.sidecar_client();
         let btn_done = btn.clone();
         let close_done = close_btn.clone();
         let bar_done = progress_bar.clone();
@@ -171,7 +172,11 @@ pub fn open_update_dialog(ctx: &AppCtx, kind: InstallKind, info: UpdateInfo) {
         let dialog_done = dialog_c.clone();
 
         spawn_bg(
-            move || update::apply_sync(&kind_bg, &info_bg, &progress_bg),
+            move || {
+                update::apply_sync_with_swap_guard(&kind_bg, &info_bg, &progress_bg, |swap| {
+                    sidecar_bg.with_stopped(swap)
+                })
+            },
             move |res| {
                 *done_flag_cb.borrow_mut() = true;
                 close_done.set_sensitive(true);

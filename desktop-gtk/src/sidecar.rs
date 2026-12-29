@@ -626,15 +626,20 @@ impl SidecarClient {
         self.blocked.lock().expect("blocked set lock poisoned")
     }
 
+    /// Stops any running sidecar process and runs `f` while holding both the request gate and
+    /// the process lock, preventing gated and ungated callers from respawning it mid-operation.
+    pub fn with_stopped<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _turn = self.gate.acquire(Priority::User);
+        let mut guard = self.inner.lock().expect("sidecar lock poisoned");
+        if let Some(proc) = guard.take() {
+            proc.kill();
+        }
+        f()
+    }
+
     /// Stops and clears the current sidecar process (next call will spawn a fresh one).
     pub fn restart(&self) -> Result<SidecarPing> {
-        {
-            let _turn = self.gate.acquire(Priority::User);
-            let old = self.inner.lock().expect("sidecar lock poisoned").take();
-            if let Some(proc) = old {
-                proc.kill();
-            }
-        }
+        self.with_stopped(|| {});
         self.ping()
     }
 
@@ -1220,11 +1225,17 @@ fn discover_sidecar_bin_from(exe: Option<&Path>, cwd_base: &Path) -> PathBuf {
         .join(SIDECAR_START);
     let mut candidates = Vec::new();
     if let Some(dir) = exe.and_then(Path::parent) {
-        candidates.push(dir.join("desktop-core-sidecar/bin").join(SIDECAR_START));
+        candidates.push(
+            dir.join("desktop-core-sidecar")
+                .join("bin")
+                .join(SIDECAR_START),
+        );
         if let Some(contents) = dir.parent() {
             candidates.push(
                 contents
-                    .join("Resources/desktop-core-sidecar/bin")
+                    .join("Resources")
+                    .join("desktop-core-sidecar")
+                    .join("bin")
                     .join(SIDECAR_START),
             );
         }
@@ -1734,5 +1745,26 @@ cat >/dev/null
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn with_stopped_terminates_running_process() {
+        let client = SidecarClient::new(None);
+        let proc = Arc::new(fake_sidecar("cat >/dev/null"));
+        *client.inner.lock().expect("sidecar lock poisoned") = Some(Arc::clone(&proc));
+
+        let ran = client.with_stopped(|| {
+            assert!(proc.is_dead(), "process should be stopped inside closure");
+            42
+        });
+        assert_eq!(ran, 42);
+        assert!(
+            client
+                .inner
+                .lock()
+                .expect("sidecar lock poisoned")
+                .is_none(),
+            "client.inner should be cleared"
+        );
     }
 }

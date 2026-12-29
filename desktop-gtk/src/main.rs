@@ -86,18 +86,18 @@ fn prepare_macos_bundle_env(
 
     let contents = exe.parent()?.parent()?;
     let res = contents.join("Resources");
-    let schemas = res.join("share/glib-2.0/schemas");
+    let share = res.join("share");
+    let schemas = share.join("glib-2.0").join("schemas");
     if !schemas.is_dir() {
         return None;
     }
 
-    let share = res.join("share");
     let xdg_data_dirs = match existing_xdg_data_dirs {
         Some(existing) if !existing.is_empty() => format!("{}:{existing}", share.display()),
         _ => format!("{}:/usr/local/share:/usr/share", share.display()),
     };
 
-    let loaders_dir = res.join("lib/gdk-pixbuf-2.0/2.10.0");
+    let loaders_dir = res.join("lib").join("gdk-pixbuf-2.0").join("2.10.0");
     let template = loaders_dir.join("loaders.cache.in");
     let gdk_pixbuf_module_file = if template.is_file() {
         let mut hasher = DefaultHasher::new();
@@ -1257,7 +1257,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("komakit_mac_env_none_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let exe = base.join("target/debug/komakit-gtk");
+        let exe = base.join("target").join("debug").join("komakit-gtk");
         let cache = base.join("cache");
         std::fs::create_dir_all(exe.parent().expect("exe parent")).expect("create exe dir");
         std::fs::write(&exe, b"").expect("write exe");
@@ -1271,10 +1271,12 @@ mod tests {
     fn macos_bundle_env_prepares_paths_and_loader_cache() {
         let base = std::env::temp_dir().join(format!("komakit_mac_env_ok_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let contents = base.join("KomaKit.app/Contents");
-        let exe = contents.join("MacOS/komakit-gtk");
-        let schemas = contents.join("Resources/share/glib-2.0/schemas");
-        let loaders_dir = contents.join("Resources/lib/gdk-pixbuf-2.0/2.10.0");
+        let contents = base.join("KomaKit.app").join("Contents");
+        let exe = contents.join("MacOS").join("komakit-gtk");
+        let res = contents.join("Resources");
+        let share = res.join("share");
+        let schemas = share.join("glib-2.0").join("schemas");
+        let loaders_dir = res.join("lib").join("gdk-pixbuf-2.0").join("2.10.0");
         let cache = base.join("cache");
 
         std::fs::create_dir_all(exe.parent().expect("exe parent")).expect("create macos dir");
@@ -1291,10 +1293,7 @@ mod tests {
             .expect("bundle env should be detected");
         assert_eq!(
             env_cfg.xdg_data_dirs,
-            format!(
-                "{}:/custom/share",
-                contents.join("Resources/share").display()
-            )
+            format!("{}:/custom/share", share.display())
         );
         assert_eq!(env_cfg.gsettings_schema_dir, schemas);
 
@@ -1319,10 +1318,7 @@ mod tests {
             .expect("bundle env with default XDG_DATA_DIRS");
         assert_eq!(
             env_default_xdg.xdg_data_dirs,
-            format!(
-                "{}:/usr/local/share:/usr/share",
-                contents.join("Resources/share").display()
-            )
+            format!("{}:/usr/local/share:/usr/share", share.display())
         );
 
         let _ = std::fs::remove_dir_all(&base);

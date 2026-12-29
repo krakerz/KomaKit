@@ -474,10 +474,33 @@ pub fn verify_sha256(computed_hex: &str, expected_digest: Option<&str>) -> Resul
 /// Returns an error if the installation is not a bundle, the asset URL is invalid, the download
 /// exceeds [`MAX_DOWNLOAD_BYTES`], SHA-256 verification fails, extraction fails, or swapping fails
 /// (in which case all swapped files are rolled back).
+#[expect(
+    dead_code,
+    reason = "kept as unguarded convenience wrapper alongside apply_sync_with_swap_guard"
+)]
 pub fn apply_sync(kind: &InstallKind, info: &UpdateInfo, progress: &Progress) -> Result<()> {
+    apply_sync_with_swap_guard(kind, info, progress, |swap| swap())
+}
+
+/// Downloads, verifies, extracts, and atomically swaps an update, running only the final
+/// in-place swap inside `guard` so callers can stop processes that hold bundle files open.
+///
+/// # Errors
+/// Returns an error if the installation is not a bundle, the asset URL is invalid, the download
+/// exceeds [`MAX_DOWNLOAD_BYTES`], SHA-256 verification fails, extraction fails, or swapping fails
+/// (in which case all swapped files are rolled back).
+pub fn apply_sync_with_swap_guard<G>(
+    kind: &InstallKind,
+    info: &UpdateInfo,
+    progress: &Progress,
+    guard: G,
+) -> Result<()>
+where
+    G: FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+{
     let root = match kind {
         InstallKind::Bundle(root) => root,
-        InstallKind::MacApp(app) => return apply_mac_app(app, info, progress),
+        InstallKind::MacApp(app) => return apply_mac_app(app, info, progress, guard),
         InstallKind::Source => bail!("updates can only be applied to an installed bundle"),
     };
 
@@ -512,14 +535,17 @@ pub fn apply_sync(kind: &InstallKind, info: &UpdateInfo, progress: &Progress) ->
 
     let exe_name = expected_exe_name(cfg!(windows));
     let bundle_src = find_bundle_root(&extracted, exe_name)?;
-    replace_tree(&bundle_src, root, &backup)?;
+    guard(&mut || replace_tree(&bundle_src, root, &backup))?;
 
     let _ = fs::remove_dir_all(&staging);
     Ok(())
 }
 
 /// Downloads, verifies, extracts, and swaps a macOS `.app` bundle in place.
-fn apply_mac_app(app: &Path, info: &UpdateInfo, progress: &Progress) -> Result<()> {
+fn apply_mac_app<G>(app: &Path, info: &UpdateInfo, progress: &Progress, guard: G) -> Result<()>
+where
+    G: FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+{
     let allow_loopback = has_url_override();
     validate_asset_url(&info.asset_url, allow_loopback)?;
 
@@ -558,11 +584,14 @@ fn apply_mac_app(app: &Path, info: &UpdateInfo, progress: &Progress) -> Result<(
         .context("the update archive has no .app bundle")?;
 
     let old = staging.join("old.app");
-    fs::rename(app, &old).context("couldn't move the old app aside")?;
-    if let Err(err) = fs::rename(&unpacked, app) {
-        let _ = fs::rename(&old, app);
-        return Err(err).context("couldn't install the updated app bundle");
-    }
+    guard(&mut || {
+        fs::rename(app, &old).context("couldn't move the old app aside")?;
+        if let Err(err) = fs::rename(&unpacked, app) {
+            let _ = fs::rename(&old, app);
+            return Err(err).context("couldn't install the updated app bundle");
+        }
+        Ok(())
+    })?;
 
     let _ = fs::remove_dir_all(&staging);
     Ok(())
@@ -631,6 +660,19 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Resolves Windows' built-in bsdtar (`%SystemRoot%\System32\tar.exe`) so `.zip` extraction
+/// isn't shadowed by GNU `tar.exe` from Git for Windows or MSYS2 on `PATH`.
+#[cfg(any(windows, test))]
+fn resolve_windows_tar(system_root: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(root) = system_root {
+        let candidate = PathBuf::from(root).join("System32").join("tar.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("tar")
+}
+
 fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     let (tool, mut cmd) = {
@@ -652,7 +694,8 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
     #[cfg(windows)]
     let (tool, mut cmd) = {
         use std::os::windows::process::CommandExt;
-        let mut cmd = Command::new("tar");
+        let tar_bin = resolve_windows_tar(std::env::var_os("SystemRoot").as_deref());
+        let mut cmd = Command::new(&tar_bin);
         cmd.arg("-xf")
             .arg(archive)
             .arg("-C")
@@ -1226,6 +1269,25 @@ mod tests {
         let not_app = base.join("NotAnApp");
         fs::create_dir_all(not_app.join("Contents/Resources/desktop-core-sidecar")).unwrap();
         assert!(!is_macos_app_bundle(&not_app));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_windows_tar_prefers_system32_and_falls_back() {
+        assert_eq!(resolve_windows_tar(None), PathBuf::from("tar"));
+
+        let base = make_temp_dir("resolve-win-tar");
+        assert_eq!(
+            resolve_windows_tar(Some(base.as_os_str())),
+            PathBuf::from("tar")
+        );
+
+        let sys32 = base.join("System32");
+        fs::create_dir_all(&sys32).unwrap();
+        let tar_exe = sys32.join("tar.exe");
+        fs::write(&tar_exe, b"").unwrap();
+        assert_eq!(resolve_windows_tar(Some(base.as_os_str())), tar_exe);
 
         let _ = fs::remove_dir_all(&base);
     }
