@@ -101,6 +101,7 @@ loaders="$contents/Resources/lib/gdk-pixbuf-2.0/2.10.0"
 mkdir -p "$loaders/loaders"
 cp "$BREW"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$loaders/loaders/"
 for loader in "$loaders"/loaders/*.so; do
+    install_name_tool -id "@loader_path/$(basename "$loader")" "$loader"
     bundle_deps "$loader"
     install_name_tool -add_rpath "@loader_path/../../../../../Frameworks" "$loader" 2>/dev/null || true
 done
