@@ -64,7 +64,94 @@ fn skip_gpu_renderers() {
     }
 }
 
+/// Prepared environment values for launching from a macOS `.app` bundle.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+struct MacBundleEnv {
+    xdg_data_dirs: String,
+    gsettings_schema_dir: std::path::PathBuf,
+    gdk_pixbuf_module_file: Option<std::path::PathBuf>,
+}
+
+/// Computes bundle-local GTK environment paths when `exe` lives inside a
+/// `*.app/Contents/MacOS/` bundle with compiled GSettings schemas under `Resources/`.
+#[cfg(any(target_os = "macos", test))]
+fn prepare_macos_bundle_env(
+    exe: &std::path::Path,
+    cache_root: &std::path::Path,
+    existing_xdg_data_dirs: Option<&str>,
+) -> Option<MacBundleEnv> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let contents = exe.parent()?.parent()?;
+    let res = contents.join("Resources");
+    let share = res.join("share");
+    let schemas = share.join("glib-2.0").join("schemas");
+    if !schemas.is_dir() {
+        return None;
+    }
+
+    let xdg_data_dirs = match existing_xdg_data_dirs {
+        Some(existing) if !existing.is_empty() => format!("{}:{existing}", share.display()),
+        _ => format!("{}:/usr/local/share:/usr/share", share.display()),
+    };
+
+    let loaders_dir = res.join("lib").join("gdk-pixbuf-2.0").join("2.10.0");
+    let template = loaders_dir.join("loaders.cache.in");
+    let gdk_pixbuf_module_file = if template.is_file() {
+        let mut hasher = DefaultHasher::new();
+        contents.hash(&mut hasher);
+        env!("CARGO_PKG_VERSION").hash(&mut hasher);
+        let cache_file = cache_root.join(format!("loaders-{:016x}.cache", hasher.finish()));
+        if !cache_file.is_file()
+            && let Ok(content) = std::fs::read_to_string(&template)
+        {
+            let loaders_path = loaders_dir.join("loaders");
+            let rendered = content.replace("@LOADERS@", &loaders_path.to_string_lossy());
+            let _ = std::fs::create_dir_all(cache_root);
+            let _ = std::fs::write(&cache_file, rendered);
+        }
+        cache_file.is_file().then_some(cache_file)
+    } else {
+        None
+    };
+
+    Some(MacBundleEnv {
+        xdg_data_dirs,
+        gsettings_schema_dir: schemas,
+        gdk_pixbuf_module_file,
+    })
+}
+
+/// Points GTK, GSettings, and gdk-pixbuf at the bundled `Contents/Resources/` tree
+/// when launched from `KomaKit.app`. Must run before any GLib/GTK call.
+#[cfg(target_os = "macos")]
+fn configure_macos_bundle_env() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let cache_root = std::env::var_os("HOME").map_or_else(
+        || std::env::temp_dir().join("KomaKit"),
+        |home| std::path::PathBuf::from(home).join("Library/Caches/KomaKit"),
+    );
+    let existing_xdg = std::env::var("XDG_DATA_DIRS").ok();
+    let Some(env_cfg) = prepare_macos_bundle_env(&exe, &cache_root, existing_xdg.as_deref()) else {
+        return;
+    };
+    // SAFETY: called first thing in main, while single-threaded.
+    unsafe {
+        std::env::set_var("XDG_DATA_DIRS", &env_cfg.xdg_data_dirs);
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", &env_cfg.gsettings_schema_dir);
+        if let Some(module_file) = &env_cfg.gdk_pixbuf_module_file {
+            std::env::set_var("GDK_PIXBUF_MODULE_FILE", module_file);
+        }
+    }
+}
+
 fn main() -> gtk4::glib::ExitCode {
+    #[cfg(target_os = "macos")]
+    configure_macos_bundle_env();
     #[cfg(windows)]
     skip_gpu_renderers();
 
@@ -219,6 +306,8 @@ fn build_ui(app: &adw::Application) {
         sync_layout_cb: Rc::new(RefCell::new(None)),
         set_extensions_badge_cb: Rc::new(RefCell::new(None)),
         set_plugins_badge_cb: Rc::new(RefCell::new(None)),
+        refresh_shortcuts_cb: Rc::new(RefCell::new(None)),
+        has_overlay_plugin: Rc::new(Cell::new(false)),
         reader_title: Rc::new(RefCell::new(None)),
         active_download: Rc::new(RefCell::new(None)),
         pending_global_query: Rc::new(RefCell::new(None)),
@@ -757,26 +846,39 @@ fn start_update_badge_checks(ctx: &AppCtx) {
 
         ctx_wait.recompute_extension_update_count();
 
-        if ctx_wait.data.borrow().prefs.auto_check_plugin_updates {
-            let sc = ctx_wait.sidecar_client();
-            let ctx_p = ctx_wait.clone();
-            spawn_bg(
-                move || match sc.plugin_list() {
-                    Ok(plugins) => plugins
-                        .into_iter()
-                        .filter(|p| p.updatable)
-                        .filter(|p| {
-                            sc.plugin_check_update(&p.package_name)
-                                .is_ok_and(|check| check.has_update)
-                        })
-                        .count(),
-                    Err(_) => 0,
-                },
-                move |count| {
-                    ctx_p.set_plugins_update_count(count);
-                },
-            );
-        }
+        let auto_check_plugins = ctx_wait.data.borrow().prefs.auto_check_plugin_updates;
+        let sc = ctx_wait.sidecar_client();
+        let ctx_p = ctx_wait.clone();
+        spawn_bg(
+            move || match sc.plugin_list() {
+                Ok(plugins) => {
+                    let count = if auto_check_plugins {
+                        Some(
+                            plugins
+                                .iter()
+                                .filter(|p| p.updatable)
+                                .filter(|p| {
+                                    sc.plugin_check_update(&p.package_name)
+                                        .is_ok_and(|check| check.has_update)
+                                })
+                                .count(),
+                        )
+                    } else {
+                        None
+                    };
+                    Some((plugins, count))
+                }
+                Err(_) => None,
+            },
+            move |res| {
+                if let Some((plugins, count)) = res {
+                    ctx_p.sync_overlay_plugin_state(&plugins);
+                    if let Some(count) = count {
+                        ctx_p.set_plugins_update_count(count);
+                    }
+                }
+            },
+        );
 
         gtk4::glib::ControlFlow::Break
     });
@@ -953,7 +1055,10 @@ fn fit_panes(paned: &gtk4::Paned) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayoutInput, LayoutState, apply_breakpoint, breakpoint_flags, compute_layout};
+    use super::{
+        LayoutInput, LayoutState, apply_breakpoint, breakpoint_flags, compute_layout,
+        prepare_macos_bundle_env,
+    };
 
     #[test]
     fn breakpoint_transitions_keep_single_pane_while_narrow() {
@@ -1145,5 +1250,77 @@ mod tests {
                 sidebar_open_on_transition: false,
             }
         );
+    }
+
+    #[test]
+    fn macos_bundle_env_returns_none_outside_bundle() {
+        let base =
+            std::env::temp_dir().join(format!("komakit_mac_env_none_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let exe = base.join("target").join("debug").join("komakit-gtk");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(exe.parent().expect("exe parent")).expect("create exe dir");
+        std::fs::write(&exe, b"").expect("write exe");
+
+        assert_eq!(prepare_macos_bundle_env(&exe, &cache, None), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn macos_bundle_env_prepares_paths_and_loader_cache() {
+        let base = std::env::temp_dir().join(format!("komakit_mac_env_ok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let contents = base.join("KomaKit.app").join("Contents");
+        let exe = contents.join("MacOS").join("komakit-gtk");
+        let res = contents.join("Resources");
+        let share = res.join("share");
+        let schemas = share.join("glib-2.0").join("schemas");
+        let loaders_dir = res.join("lib").join("gdk-pixbuf-2.0").join("2.10.0");
+        let cache = base.join("cache");
+
+        std::fs::create_dir_all(exe.parent().expect("exe parent")).expect("create macos dir");
+        std::fs::create_dir_all(&schemas).expect("create schemas dir");
+        std::fs::create_dir_all(&loaders_dir).expect("create loaders dir");
+        std::fs::write(&exe, b"").expect("write exe");
+        std::fs::write(
+            loaders_dir.join("loaders.cache.in"),
+            "\"@LOADERS@/libpixbufloader_svg.so\"\n",
+        )
+        .expect("write template");
+
+        let env_cfg = prepare_macos_bundle_env(&exe, &cache, Some("/custom/share"))
+            .expect("bundle env should be detected");
+        assert_eq!(
+            env_cfg.xdg_data_dirs,
+            format!("{}:/custom/share", share.display())
+        );
+        assert_eq!(env_cfg.gsettings_schema_dir, schemas);
+
+        let cache_file = env_cfg
+            .gdk_pixbuf_module_file
+            .expect("loader cache file should be generated");
+        let name = cache_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 filename");
+        assert!(name.starts_with("loaders-") && name.ends_with(".cache"));
+        let rendered = std::fs::read_to_string(&cache_file).expect("read cache");
+        assert_eq!(
+            rendered,
+            format!(
+                "\"{}/libpixbufloader_svg.so\"\n",
+                loaders_dir.join("loaders").display()
+            )
+        );
+
+        let env_default_xdg = prepare_macos_bundle_env(&exe, &cache, None)
+            .expect("bundle env with default XDG_DATA_DIRS");
+        assert_eq!(
+            env_default_xdg.xdg_data_dirs,
+            format!("{}:/usr/local/share:/usr/share", share.display())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

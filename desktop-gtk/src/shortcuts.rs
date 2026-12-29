@@ -112,6 +112,16 @@ impl ShortcutAction {
             | Self::CloseReader => ShortcutScope::Reader,
         }
     }
+
+    /// Returns `true` when this shortcut requires an installed and loaded
+    /// reader overlay plugin (such as Fukidashi) to be shown or active.
+    #[must_use]
+    pub const fn requires_overlay_plugin(self) -> bool {
+        matches!(
+            self,
+            Self::RetranslatePage | Self::RetranslateAll | Self::ToggleOverlay
+        )
+    }
 }
 
 /// Normalized keyboard shortcut combination.
@@ -310,19 +320,38 @@ pub fn lookup(
     combo: &KeyCombo,
     scope: ShortcutScope,
 ) -> Option<ShortcutAction> {
+    lookup_for_scope(overrides, combo, scope, true)
+}
+
+/// Finds the action in `scope` bound to `combo`, skipping overlay-plugin actions
+/// when `overlay_available` is `false`.
+#[must_use]
+pub fn lookup_for_scope(
+    overrides: &ShortcutOverrides,
+    combo: &KeyCombo,
+    scope: ShortcutScope,
+    overlay_available: bool,
+) -> Option<ShortcutAction> {
     ShortcutAction::ALL
         .iter()
         .copied()
-        .filter(|a| a.scope() == scope)
+        .filter(|a| a.scope() == scope && (overlay_available || !a.requires_overlay_plugin()))
         .find(|&a| binding(overrides, a).as_ref() == Some(combo))
 }
 
-/// Returns `true` if any action currently uses `combo`.
+/// Returns `true` if any active action uses `combo`, ignoring overlay-plugin
+/// actions when `overlay_available` is `false`.
 #[must_use]
-pub fn is_claimed(overrides: &ShortcutOverrides, combo: &KeyCombo) -> bool {
+pub fn is_claimed_with(
+    overrides: &ShortcutOverrides,
+    combo: &KeyCombo,
+    overlay_available: bool,
+) -> bool {
     ShortcutAction::ALL
         .iter()
-        .any(|&a| binding(overrides, a).as_ref() == Some(combo))
+        .copied()
+        .filter(|a| overlay_available || !a.requires_overlay_plugin())
+        .any(|a| binding(overrides, a).as_ref() == Some(combo))
 }
 
 /// Sets or clears the binding for `action`.
@@ -533,6 +562,36 @@ mod tests {
                 ShortcutScope::Reader
             ),
             Some(ShortcutAction::RetranslatePage)
+        );
+    }
+
+    #[test]
+    fn overlay_shortcuts_disabled_without_overlay_plugin() {
+        let overrides = ShortcutOverrides::new();
+        for action in [
+            ShortcutAction::RetranslatePage,
+            ShortcutAction::RetranslateAll,
+            ShortcutAction::ToggleOverlay,
+        ] {
+            assert!(action.requires_overlay_plugin());
+            let combo = action.default_combo();
+            assert_eq!(
+                lookup_for_scope(&overrides, &combo, ShortcutScope::Reader, false),
+                None
+            );
+            assert!(!is_claimed_with(&overrides, &combo, false));
+            assert_eq!(
+                lookup_for_scope(&overrides, &combo, ShortcutScope::Reader, true),
+                Some(action)
+            );
+            assert!(is_claimed_with(&overrides, &combo, true));
+        }
+
+        // Regular reader shortcuts still work without overlay plugins.
+        let next = ShortcutAction::NextPage.default_combo();
+        assert_eq!(
+            lookup_for_scope(&overrides, &next, ShortcutScope::Reader, false),
+            Some(ShortcutAction::NextPage)
         );
     }
 }

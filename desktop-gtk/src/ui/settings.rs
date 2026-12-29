@@ -954,7 +954,7 @@ fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
         .title("Keyboard Shortcuts")
         .build();
 
-    let badges: Rc<Vec<(ShortcutAction, gtk4::Button)>> = Rc::new(
+    let badges: Rc<Vec<(ShortcutAction, adw::ActionRow, gtk4::Button)>> = Rc::new(
         ShortcutAction::ALL
             .iter()
             .copied()
@@ -963,7 +963,16 @@ fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
                     .css_classes(["flat", "monospace", "kk-raised", "kk-tag", "kk-tnum"])
                     .valign(gtk4::Align::Center)
                     .build();
-                (action, btn)
+                let mut builder = adw::ActionRow::builder()
+                    .title(action.label())
+                    .activatable(true);
+                if let Some(sub) = action.subtitle() {
+                    builder = builder.subtitle(sub);
+                }
+                let row = builder.build();
+                row.add_suffix(&btn);
+                row.set_activatable_widget(Some(&btn));
+                (action, row, btn)
             })
             .collect(),
     );
@@ -972,9 +981,11 @@ fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
         let ctx = ctx.clone();
         let badges = Rc::clone(&badges);
         Rc::new(move || {
+            let has_overlay = ctx.has_overlay_plugin.get();
             let data = ctx.data.borrow();
             let overrides = &data.prefs.shortcuts;
-            for (action, btn) in badges.iter() {
+            for (action, row, btn) in badges.iter() {
+                row.set_visible(!action.requires_overlay_plugin() || has_overlay);
                 if let Some(combo) = shortcuts::binding(overrides, *action) {
                     btn.set_label(&combo.display_label());
                     btn.remove_css_class("dim-label");
@@ -986,6 +997,10 @@ fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
         })
     };
     refresh_badges();
+    *ctx.refresh_shortcuts_cb.borrow_mut() = Some(Box::new({
+        let refresh = Rc::clone(&refresh_badges);
+        move || refresh()
+    }));
 
     let reset_all_btn = gtk4::Button::builder()
         .label("Reset defaults")
@@ -1004,24 +1019,14 @@ fn shortcuts_group(ctx: &AppCtx) -> adw::PreferencesGroup {
     }
     group.set_header_suffix(Some(&reset_all_btn));
 
-    for (action, badge_btn) in badges.iter() {
+    for (action, row, badge_btn) in badges.iter() {
         let action = *action;
-        let mut builder = adw::ActionRow::builder()
-            .title(action.label())
-            .activatable(true);
-        if let Some(sub) = action.subtitle() {
-            builder = builder.subtitle(sub);
-        }
-        let row = builder.build();
-        row.add_suffix(badge_btn);
-        row.set_activatable_widget(Some(badge_btn));
-
         let ctx_c = ctx.clone();
         let refresh = Rc::clone(&refresh_badges);
         badge_btn.connect_clicked(move |_| {
             open_shortcut_dialog(&ctx_c, action, Rc::clone(&refresh));
         });
-        group.add(&row);
+        group.add(row);
     }
 
     group

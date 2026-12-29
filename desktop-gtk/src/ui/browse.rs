@@ -2057,7 +2057,7 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                             let status = match (trusted, ext.loaded) {
                                 (true, true) => format!("Trusted • Loaded • {source_summary}"),
                                 (true, false) => "Trusted • Not loaded".to_owned(),
-                                (false, true) => format!("Loaded • {source_summary}"),
+                                (false, true) => format!("Loaded (untrusted) • {source_summary}"),
                                 (false, false) => "Untrusted • click Trust & Load once".to_owned(),
                             };
                             let row = adw::ActionRow::builder()
@@ -2072,14 +2072,14 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                                 row.add_suffix(&adult_pill());
                             }
 
-                            let load_btn = gtk4::Button::with_label(if ext.loaded {
+                            let load_btn = gtk4::Button::with_label(if ext.loaded && trusted {
                                 "Reload"
                             } else if trusted {
                                 "Load"
                             } else {
                                 "Trust & Load"
                             });
-                            if !ext.loaded && !trusted {
+                            if !trusted {
                                 load_btn.add_css_class("kk-cta");
                             }
                             load_btn.set_valign(gtk4::Align::Center);
@@ -2170,17 +2170,34 @@ pub fn build_extensions_view(ctx: &AppCtx) -> ExtensionsView {
                             let untrust_btn = gtk4::Button::from_icon_name("kk-trust-symbolic");
                             untrust_btn.add_css_class("flat");
                             untrust_btn.set_valign(gtk4::Align::Center);
-                            untrust_btn.set_tooltip_text(Some("Revoke trust (stop auto-loading)"));
+                            untrust_btn.set_tooltip_text(Some("Revoke trust & unload"));
+                            let sc_u = ctx_d.sidecar_client();
                             let pkg_u = ext.package_name.clone();
                             let ctx_u = ctx_d.clone();
                             let self_u = Rc::clone(&self_c);
-                            untrust_btn.connect_clicked(move |_| {
+                            untrust_btn.connect_clicked(move |btn| {
+                                btn.set_sensitive(false);
                                 ctx_u.data.borrow_mut().trusted_packages.remove(&pkg_u);
                                 ctx_u.persist();
-                                ctx_u.toast("Trust revoked — will not auto-load on startup");
-                                if let Some(f) = self_u.borrow().as_ref() {
-                                    f();
-                                }
+                                let sc = sc_u.clone();
+                                let p = pkg_u.clone();
+                                let ctx_done = ctx_u.clone();
+                                let self_done = Rc::clone(&self_u);
+                                spawn_bg(
+                                    move || sc.unload_extension_pkg(&p),
+                                    move |res| {
+                                        match res {
+                                            Ok(_) => ctx_done
+                                                .toast("Trust revoked and extension unloaded"),
+                                            Err(err) => ctx_done.toast(&format!(
+                                                "Trust revoked (unload failed: {err})"
+                                            )),
+                                        }
+                                        if let Some(f) = self_done.borrow().as_ref() {
+                                            f();
+                                        }
+                                    },
+                                );
                             });
                             // Hidden but still taking its place, so every row lines up.
                             untrust_btn.set_opacity(if trusted { 1.0 } else { 0.0 });

@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       upload:
-        description: Upload the bundles as desktop-linux-<tree> and desktop-windows-<tree>
+        description: Upload the bundles as desktop-linux-<tree>, desktop-windows-<tree>, and desktop-macos-<tree>
         type: boolean
         default: true
       skip-if-cached:
@@ -175,10 +175,15 @@ jobs:
           printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
 
       - name: Package Linux release tarball
+        id: package
         if: inputs.upload
         run: |
-          tar -C dist -czf komakit-desktop-linux-x86_64.tar.gz komakit-desktop
-          ls -lh komakit-desktop-linux-x86_64.tar.gz
+          version=$(grep -m1 '^version = ' desktop-gtk/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          test -n "$version"
+          asset="komakit-desktop-v${version}-linux-x86_64.tar.gz"
+          tar -C dist -czf "$asset" komakit-desktop
+          ls -lh "$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
       # On its own line, so a failing git fails the step instead of naming the
       # artifact without a tree.
@@ -195,7 +200,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-linux-${{ steps.tree.outputs.tree }}
-          path: komakit-desktop-linux-x86_64.tar.gz
+          path: ${{ steps.package.outputs.asset }}
           if-no-files-found: error
           retention-days: 7
 
@@ -344,6 +349,7 @@ jobs:
         shell: msys2 {0}
         working-directory: desktop-gtk
         run: |
+          cargo clippy --release --locked --all-targets -- -D warnings
           cargo build --release --locked
           cargo test --release --locked
 
@@ -431,11 +437,60 @@ jobs:
           if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Sidecar ping missing javaVersion 25.x: $out" }
 
       - name: Archive Windows release zip
+        id: package
         if: inputs.upload
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/komakit-desktop -DestinationPath komakit-desktop-windows-x86_64.zip -Force
-          Get-Item komakit-desktop-windows-x86_64.zip | Select-Object Name, Length
+          $version = (Select-String -Path desktop-gtk/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if (-not $version) { throw "Could not resolve desktop version from desktop-gtk/Cargo.toml" }
+          $asset = "komakit-desktop-v$version-windows-x86_64.zip"
+          Compress-Archive -Path dist/komakit-desktop -DestinationPath $asset -Force
+          Get-Item $asset | Select-Object Name, Length
+          "asset=$asset" >> $env:GITHUB_OUTPUT
+
+      - name: Smoke-test packaged Windows zip
+        if: inputs.upload
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "komakit-win-zip-smoke-$PID"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $savedJavaHome = $env:JAVA_HOME
+          $savedPath = $env:PATH
+          try {
+            & "$env:SystemRoot\System32\tar.exe" -xf "${{ steps.package.outputs.asset }}" -C $tmp
+            if ($LASTEXITCODE -ne 0) { throw "System32 tar.exe failed with exit code $LASTEXITCODE" }
+
+            $required = @(
+              "komakit-desktop\komakit-gtk.exe",
+              "komakit-desktop\libgtk-4-1.dll",
+              "komakit-desktop\libadwaita-1-0.dll",
+              "komakit-desktop\INSTALL.txt",
+              "komakit-desktop\desktop-core-sidecar\bin\desktop-core.args"
+            )
+            foreach ($rel in $required) {
+              $full = Join-Path $tmp $rel
+              if (-not (Test-Path $full)) { throw "Missing required file in zip: $rel" }
+            }
+
+            $env:JAVA_HOME = ""
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            Push-Location (Join-Path $tmp "komakit-desktop\desktop-core-sidecar")
+            try {
+              $out = '{"id":1,"method":"ping","params":{}}' | & .\jre\bin\java.exe '@bin\desktop-core.args' sidecar
+              $exit = $LASTEXITCODE
+            } finally {
+              Pop-Location
+            }
+            Write-Output $out
+            if ($exit -ne 0) { throw "Packaged sidecar ping exited with code $exit" }
+            if (-not ($out -match '"ok"\s*:\s*true')) { throw "Packaged sidecar ping missing ok:true: $out" }
+            if (-not ($out -match '"javaVersion"\s*:\s*"25\.')) { throw "Packaged sidecar ping missing javaVersion 25.x: $out" }
+          } finally {
+            $env:JAVA_HOME = $savedJavaHome
+            $env:PATH = $savedPath
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+          }
 
       # On its own line, so a failing git fails the step instead of naming the
       # artifact without a tree. Git Bash: MSYS2 has no git.
@@ -452,7 +507,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-windows-${{ steps.tree.outputs.tree }}
-          path: komakit-desktop-windows-x86_64.zip
+          path: ${{ steps.package.outputs.asset }}
           if-no-files-found: error
           retention-days: 7
 
@@ -482,6 +537,145 @@ jobs:
           Get-ChildItem "$HOME\.gradle\caches" -Recurse -Force -File -Filter *.lock | Remove-Item -Force
 
       # Saved only on an exact-key miss, so it never collides with an existing key.
+      - name: Save Gradle cache
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
+
+  macos:
+    name: Desktop (macOS arm64)
+    if: ${{ !inputs.skip-if-cached }}
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true # plugin-api
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+
+      - name: Restore Gradle
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-desktop-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '!app/build.gradle.kts', '**/gradle-wrapper.properties', 'gradle/*.toml') }}
+          restore-keys: gradle-desktop-${{ runner.os }}-
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew update
+          brew install rust pkgconf gtk4 libadwaita adwaita-icon-theme hicolor-icon-theme librsvg bash
+
+      - name: Put the full toolchain version in the cache key
+        run: echo "RUST_CACHE_TOOLCHAIN=$(rustc -vV | tr '\n' ' ')" >> "$GITHUB_ENV"
+
+      - name: Set up Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-gtk
+          shared-key: desktop-macos-release
+          save-if: ${{ inputs.save-cache }}
+
+      - name: Test and stage JVM sidecar
+        run: ./gradlew :desktop-core:test :desktop-core:installDist
+
+      - name: Stage sidecar and bundle minimal Java 25 runtime (jlink)
+        run: |
+          set -euo pipefail
+          rm -rf dist && mkdir -p dist/komakit-desktop
+          cp -r desktop-core/build/install/desktop-core dist/komakit-desktop/desktop-core-sidecar
+          "$JAVA_HOME/bin/jlink" \
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+            --add-modules java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.naming.dns,jdk.unsupported,jdk.zipfs \
+            --output dist/komakit-desktop/desktop-core-sidecar/jre
+          du -sh dist/komakit-desktop/desktop-core-sidecar/jre
+
+      - name: Smoke-test bundled sidecar (ping)
+        run: |
+          set -euo pipefail
+          jre="$PWD/dist/komakit-desktop/desktop-core-sidecar/jre"
+          sidecar="$PWD/dist/komakit-desktop/desktop-core-sidecar/bin/desktop-core"
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$jre/bin/java" -version
+          out="$(printf '{"id":1,"method":"ping","params":{}}\n' | \
+            env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$sidecar" sidecar)"
+          echo "$out"
+          printf '%s\n' "$out" | grep -q '"ok":true'
+          printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
+
+      - name: Format, lint, build, and test desktop-gtk
+        working-directory: desktop-gtk
+        run: |
+          LIBRARY_PATH="$(brew --prefix)/lib" cargo fmt --check
+          LIBRARY_PATH="$(brew --prefix)/lib" cargo clippy --all-targets --locked -- -D warnings
+          LIBRARY_PATH="$(brew --prefix)/lib" cargo test --locked
+          LIBRARY_PATH="$(brew --prefix)/lib" cargo build --release --locked
+
+      - name: Package macOS release zip
+        id: package
+        if: inputs.upload
+        run: |
+          version=$(grep -m1 '^version = ' desktop-gtk/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          test -n "$version"
+          "$(brew --prefix)/bin/bash" desktop-gtk/packaging/package-macos.sh
+          asset="komakit-desktop-v${version}-macos-arm64.zip"
+          test -f "$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test packaged macOS app bundle
+        if: inputs.upload
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          ditto -x -k "${{ steps.package.outputs.asset }}" "$tmp"
+          app="$tmp/KomaKit.app"
+          test -x "$app/Contents/MacOS/komakit-gtk"
+          test -f "$app/Contents/Resources/.komakit-install"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          jre="$app/Contents/Resources/desktop-core-sidecar/jre"
+          sidecar="$app/Contents/Resources/desktop-core-sidecar/bin/desktop-core"
+          out="$(printf '{"id":1,"method":"ping","params":{}}\n' | \
+            env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="$jre" \
+            "$sidecar" sidecar)"
+          echo "$out"
+          printf '%s\n' "$out" | grep -q '"ok":true'
+          printf '%s\n' "$out" | grep -q '"javaVersion":"25\.'
+
+      - name: Resolve the tree
+        id: tree
+        if: inputs.upload
+        shell: bash
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Upload desktop artifact
+        if: inputs.upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-macos-${{ steps.tree.outputs.tree }}
+          path: ${{ steps.package.outputs.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stop Gradle before saving its cache
+        if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: ./gradlew --stop
+
       - name: Save Gradle cache
         if: inputs.save-cache && steps.gradle.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

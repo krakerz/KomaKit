@@ -1121,12 +1121,18 @@ fn build_reader_widget(ctx: &AppCtx, target: ReaderTarget, is_popout: bool) -> a
         let Some(combo) = KeyCombo::from_gdk(key, state) else {
             return glib::Propagation::Proceed;
         };
+        let overlay_avail = r.plugins.has_loaded_overlay_plugins();
         let (action, claimed) = {
             let data = r.ctx.data.borrow();
             let shortcuts = &data.prefs.shortcuts;
             (
-                shortcuts::lookup(shortcuts, &combo, ShortcutScope::Reader),
-                shortcuts::is_claimed(shortcuts, &combo),
+                shortcuts::lookup_for_scope(
+                    shortcuts,
+                    &combo,
+                    ShortcutScope::Reader,
+                    overlay_avail,
+                ),
+                shortcuts::is_claimed_with(shortcuts, &combo, overlay_avail),
             )
         };
         let forward = if r.right_to_left() { -1 } else { 1 };

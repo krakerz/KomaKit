@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [Desktop 0.5.0] — 2026-12-28
+
+### Added
+- macOS Apple Silicon (`arm64`) `.app` bundle releases (`komakit-desktop-v<version>-macos-arm64.zip`) with bundled GTK 4, Libadwaita, `gdk-pixbuf`, and minimal Java 25 runtime
+- In-app self-update support for macOS `.app` bundles (using `ditto`, `.app` directory swap with rollback, and `open -n` relaunch)
+
+### Changed
+- Desktop release archives now include the version in their filenames (`komakit-desktop-v<version>-linux-x86_64.tar.gz` and `komakit-desktop-v<version>-windows-x86_64.zip`)
+- In-app updater now matches both versioned (`komakit-desktop-v<version>-*`) and legacy unversioned release archive names
+- Translation and overlay keyboard shortcuts (`Re-translate current page`, `Re-translate all pages`, `Toggle plugin overlay`) are now only shown in Settings and active in the reader when a reader overlay plugin (such as Fukidashi) is installed and loaded
+
+### Fixed
+- Opening a library title from an untrusted or unloaded extension no longer bypasses extension trust by lazy-loading its APK in the sidecar
+- Revoking trust on an extension now immediately unloads it from the sidecar, removes its sources from Browse/Global Search, and resets the extension row to `Untrusted` / `Trust & Load`
+
 ## [Desktop 0.4.1] — 2026-12-28
 
 ### Changed

@@ -36,26 +36,40 @@ const STAGING_DIR_NAME: &str = ".update-staging";
 /// Backup subdirectory created under the bundle root to hold replaced files.
 const BACKUP_DIR_NAME: &str = ".update-old";
 
+/// Staging directory created beside a macOS `.app` bundle during an update.
+const MAC_STAGING_DIR_NAME: &str = ".komakit-update-staging";
+
+/// Marker file placed inside `KomaKit.app/Contents/Resources/` by `package-macos.sh`.
+const MAC_INSTALL_MARKER: &str = ".komakit-install";
+
 /// Windows process flag that suppresses spawning a console window for `tar`.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Pending executable path scheduled to be spawned after `app.run()` returns.
-static PENDING_RELAUNCH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+/// Pending install target scheduled to be launched after `app.run()` returns.
+static PENDING_RELAUNCH: OnceLock<Mutex<Option<InstallKind>>> = OnceLock::new();
 
 /// Whether this process is running from an updatable bundle or a source build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallKind {
     Bundle(PathBuf),
+    MacApp(PathBuf),
     Source,
 }
 
 impl InstallKind {
+    /// Returns true for updatable installed builds (directory bundle or macOS `.app`).
+    #[must_use]
+    pub fn is_installed(&self) -> bool {
+        !matches!(self, Self::Source)
+    }
+
     /// Human-readable label for the settings screen.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
             Self::Bundle(_) => "Installed bundle",
+            Self::MacApp(_) => "Installed app bundle",
             Self::Source => "Source build",
         }
     }
@@ -147,10 +161,39 @@ pub const fn expected_asset_name(is_windows: bool) -> &'static str {
     }
 }
 
+/// Returns the expected release archive filename for Windows, macOS, or Linux.
+#[must_use]
+pub const fn expected_asset_name_for(is_windows: bool, is_macos: bool) -> &'static str {
+    if is_macos {
+        "komakit-desktop-macos-arm64.zip"
+    } else {
+        expected_asset_name(is_windows)
+    }
+}
+
+/// Matches either the legacy unversioned asset name (`komakit-desktop-linux-x86_64.tar.gz`)
+/// or the versioned form (`komakit-desktop-v<version>-linux-x86_64.tar.gz`).
+#[must_use]
+pub fn asset_matches(actual: &str, expected: &str) -> bool {
+    if actual == expected {
+        return true;
+    }
+    let Some(suffix) = expected.strip_prefix("komakit-desktop-") else {
+        return false;
+    };
+    let Some(rest) = actual.strip_prefix("komakit-desktop-v") else {
+        return false;
+    };
+    let Some(ver) = rest.strip_suffix(suffix).and_then(|s| s.strip_suffix('-')) else {
+        return false;
+    };
+    !ver.is_empty() && !ver.contains('/')
+}
+
 /// Returns the expected release archive filename for the current target OS.
 #[must_use]
 pub const fn asset_name() -> &'static str {
-    expected_asset_name(cfg!(windows))
+    expected_asset_name_for(cfg!(windows), cfg!(target_os = "macos"))
 }
 
 /// Returns the expected main executable filename for the given OS.
@@ -169,6 +212,17 @@ pub fn has_url_override() -> bool {
     std::env::var_os("KOMAKIT_UPDATE_URL").is_some_and(|v| !v.is_empty())
 }
 
+fn is_macos_app_bundle(app: &Path) -> bool {
+    app.extension().is_some_and(|ext| ext == "app")
+        && (app
+            .join("Contents/Resources")
+            .join(MAC_INSTALL_MARKER)
+            .is_file()
+            || app.join("Contents").join(MAC_INSTALL_MARKER).is_file()
+            || app.join("Contents/Resources/desktop-core-sidecar").is_dir()
+            || app.join("Contents/MacOS/desktop-core-sidecar").is_dir())
+}
+
 /// Detects whether KomaKit Desktop is running from an installed bundle or source build.
 #[must_use]
 pub fn install_kind() -> InstallKind {
@@ -178,8 +232,18 @@ pub fn install_kind() -> InstallKind {
             return InstallKind::Bundle(path);
         }
     }
-    if let Some(dir) = std::env::current_exe()
-        .ok()
+    let exe = std::env::current_exe().ok();
+    if cfg!(target_os = "macos")
+        && let Some(app) = exe.as_deref().and_then(|path| {
+            path.ancestors()
+                .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+        })
+        && is_macos_app_bundle(app)
+    {
+        return InstallKind::MacApp(app.to_path_buf());
+    }
+    if let Some(dir) = exe
+        .as_deref()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         && dir.join("desktop-core-sidecar").is_dir()
     {
@@ -230,7 +294,10 @@ pub fn select_update(
     newer.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let (target_ver, target_release, asset) = newer.iter().find_map(|(ver, rel)| {
-        let asset = rel.assets.iter().find(|a| a.name == expected_asset)?;
+        let asset = rel
+            .assets
+            .iter()
+            .find(|a| asset_matches(&a.name, expected_asset))?;
         Some((*ver, *rel, asset))
     })?;
 
@@ -351,7 +418,7 @@ fn build_agent() -> ureq::Agent {
 /// # Errors
 /// Returns an error if the update URL is invalid, the network request fails, or JSON parsing fails.
 pub fn check_sync(kind: &InstallKind) -> Result<Option<UpdateInfo>> {
-    if !matches!(kind, InstallKind::Bundle(_)) {
+    if !kind.is_installed() {
         return Ok(None);
     }
 
@@ -407,9 +474,34 @@ pub fn verify_sha256(computed_hex: &str, expected_digest: Option<&str>) -> Resul
 /// Returns an error if the installation is not a bundle, the asset URL is invalid, the download
 /// exceeds [`MAX_DOWNLOAD_BYTES`], SHA-256 verification fails, extraction fails, or swapping fails
 /// (in which case all swapped files are rolled back).
+#[expect(
+    dead_code,
+    reason = "kept as unguarded convenience wrapper alongside apply_sync_with_swap_guard"
+)]
 pub fn apply_sync(kind: &InstallKind, info: &UpdateInfo, progress: &Progress) -> Result<()> {
-    let InstallKind::Bundle(root) = kind else {
-        bail!("updates can only be applied to an installed bundle");
+    apply_sync_with_swap_guard(kind, info, progress, |swap| swap())
+}
+
+/// Downloads, verifies, extracts, and atomically swaps an update, running only the final
+/// in-place swap inside `guard` so callers can stop processes that hold bundle files open.
+///
+/// # Errors
+/// Returns an error if the installation is not a bundle, the asset URL is invalid, the download
+/// exceeds [`MAX_DOWNLOAD_BYTES`], SHA-256 verification fails, extraction fails, or swapping fails
+/// (in which case all swapped files are rolled back).
+pub fn apply_sync_with_swap_guard<G>(
+    kind: &InstallKind,
+    info: &UpdateInfo,
+    progress: &Progress,
+    guard: G,
+) -> Result<()>
+where
+    G: FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+{
+    let root = match kind {
+        InstallKind::Bundle(root) => root,
+        InstallKind::MacApp(app) => return apply_mac_app(app, info, progress, guard),
+        InstallKind::Source => bail!("updates can only be applied to an installed bundle"),
     };
 
     let allow_loopback = has_url_override();
@@ -443,7 +535,63 @@ pub fn apply_sync(kind: &InstallKind, info: &UpdateInfo, progress: &Progress) ->
 
     let exe_name = expected_exe_name(cfg!(windows));
     let bundle_src = find_bundle_root(&extracted, exe_name)?;
-    replace_tree(&bundle_src, root, &backup)?;
+    guard(&mut || replace_tree(&bundle_src, root, &backup))?;
+
+    let _ = fs::remove_dir_all(&staging);
+    Ok(())
+}
+
+/// Downloads, verifies, extracts, and swaps a macOS `.app` bundle in place.
+fn apply_mac_app<G>(app: &Path, info: &UpdateInfo, progress: &Progress, guard: G) -> Result<()>
+where
+    G: FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+{
+    let allow_loopback = has_url_override();
+    validate_asset_url(&info.asset_url, allow_loopback)?;
+
+    let parent = app
+        .parent()
+        .context("the app bundle has no parent folder")?;
+    let staging = parent.join(MAC_STAGING_DIR_NAME);
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging).context("failed to create update staging directory")?;
+
+    let archive_path = staging.join(&info.asset_name);
+    let part_path = staging.join(format!("{}.part", info.asset_name));
+
+    let download_result = download_and_verify(
+        &info.asset_url,
+        &part_path,
+        info.digest.as_deref(),
+        progress,
+    );
+    if let Err(err) = download_result {
+        let _ = fs::remove_file(&part_path);
+        return Err(err);
+    }
+
+    fs::rename(&part_path, &archive_path).context("failed to finalize downloaded archive")?;
+
+    let extracted = staging.join("extracted");
+    fs::create_dir_all(&extracted).context("failed to create extraction directory")?;
+    extract_archive(&archive_path, &extracted)?;
+
+    let unpacked = fs::read_dir(&extracted)
+        .context("failed to read extracted update directory")?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+        .context("the update archive has no .app bundle")?;
+
+    let old = staging.join("old.app");
+    guard(&mut || {
+        fs::rename(app, &old).context("couldn't move the old app aside")?;
+        if let Err(err) = fs::rename(&unpacked, app) {
+            let _ = fs::rename(&old, app);
+            return Err(err).context("couldn't install the updated app bundle");
+        }
+        Ok(())
+    })?;
 
     let _ = fs::remove_dir_all(&staging);
     Ok(())
@@ -512,30 +660,53 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Resolves Windows' built-in bsdtar (`%SystemRoot%\System32\tar.exe`) so `.zip` extraction
+/// isn't shadowed by GNU `tar.exe` from Git for Windows or MSYS2 on `PATH`.
+#[cfg(any(windows, test))]
+fn resolve_windows_tar(system_root: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(root) = system_root {
+        let candidate = PathBuf::from(root).join("System32").join("tar.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("tar")
+}
+
 fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
-    let mut cmd = Command::new("tar");
-    #[cfg(not(windows))]
-    {
+    #[cfg(target_os = "macos")]
+    let (tool, mut cmd) = {
+        let mut cmd = Command::new("ditto");
+        cmd.arg("-x").arg("-k").arg(archive).arg(dest);
+        ("ditto", cmd)
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let (tool, mut cmd) = {
+        let mut cmd = Command::new("tar");
         cmd.arg("-xzf")
             .arg(archive)
             .arg("--no-same-owner")
             .arg("--no-same-permissions")
             .arg("-C")
             .arg(dest);
-    }
+        ("tar", cmd)
+    };
     #[cfg(windows)]
-    {
+    let (tool, mut cmd) = {
         use std::os::windows::process::CommandExt;
+        let tar_bin = resolve_windows_tar(std::env::var_os("SystemRoot").as_deref());
+        let mut cmd = Command::new(&tar_bin);
         cmd.arg("-xf")
             .arg(archive)
             .arg("-C")
             .arg(dest)
             .creation_flags(CREATE_NO_WINDOW);
-    }
+        ("tar", cmd)
+    };
 
     let status = cmd
         .status()
-        .context("failed to execute tar for extraction")?;
+        .with_context(|| format!("failed to execute {tool} for extraction"))?;
     if !status.success() {
         bail!("archive extraction failed with exit status {status}");
     }
@@ -696,8 +867,14 @@ fn undo_swaps(swaps: &[SwapRecord]) {
 
 /// Best-effort cleanup of `.update-old` and `.update-staging` left by a prior update.
 pub fn clean_up_previous() {
-    if let InstallKind::Bundle(root) = install_kind() {
-        clean_up_dir(&root);
+    match install_kind() {
+        InstallKind::Bundle(root) => clean_up_dir(&root),
+        InstallKind::MacApp(app) => {
+            if let Some(parent) = app.parent() {
+                let _ = fs::remove_dir_all(parent.join(MAC_STAGING_DIR_NAME));
+            }
+        }
+        InstallKind::Source => {}
     }
 }
 
@@ -707,30 +884,40 @@ pub fn clean_up_dir(root: &Path) {
     let _ = fs::remove_dir_all(root.join(STAGING_DIR_NAME));
 }
 
-/// Records the installed bundle executable to be launched right after `app.run()` exits.
+/// Records the installed bundle executable or `.app` bundle to be launched right after `app.run()` exits.
 ///
 /// # Errors
 /// Returns an error if `kind` is not an installed bundle.
 pub fn schedule_relaunch(kind: &InstallKind) -> Result<()> {
-    let InstallKind::Bundle(root) = kind else {
+    if !kind.is_installed() {
         bail!("cannot relaunch a non-bundle installation");
-    };
-    let exe = root.join(expected_exe_name(cfg!(windows)));
+    }
     let slot = PENDING_RELAUNCH.get_or_init(|| Mutex::new(None));
-    *slot.lock().expect("relaunch mutex poisoned") = Some(exe);
+    *slot.lock().expect("relaunch mutex poisoned") = Some(kind.clone());
     Ok(())
 }
 
-/// Spawns the scheduled updated executable, if one was recorded via [`schedule_relaunch`].
+/// Spawns the scheduled updated executable or `.app` bundle, if one was recorded via [`schedule_relaunch`].
 pub fn spawn_pending_relaunch() {
     let Some(slot) = PENDING_RELAUNCH.get() else {
         return;
     };
-    let exe = slot.lock().expect("relaunch mutex poisoned").take();
-    if let Some(exe) = exe
-        && let Err(err) = Command::new(&exe).spawn()
-    {
-        tracing::error!("failed to relaunch {}: {err}", exe.display());
+    let Some(kind) = slot.lock().expect("relaunch mutex poisoned").take() else {
+        return;
+    };
+    match kind {
+        InstallKind::Bundle(root) => {
+            let exe = root.join(expected_exe_name(cfg!(windows)));
+            if let Err(err) = Command::new(&exe).spawn() {
+                tracing::error!("failed to relaunch {}: {err}", exe.display());
+            }
+        }
+        InstallKind::MacApp(app) => {
+            if let Err(err) = Command::new("open").arg("-n").arg(&app).spawn() {
+                tracing::error!("failed to relaunch {}: {err}", app.display());
+            }
+        }
+        InstallKind::Source => {}
     }
 }
 
@@ -788,6 +975,76 @@ mod tests {
             expected_asset_name(true),
             "komakit-desktop-windows-x86_64.zip"
         );
+        assert_eq!(
+            expected_asset_name_for(false, true),
+            "komakit-desktop-macos-arm64.zip"
+        );
+        assert_eq!(
+            expected_asset_name_for(false, false),
+            "komakit-desktop-linux-x86_64.tar.gz"
+        );
+        assert_eq!(
+            expected_asset_name_for(true, false),
+            "komakit-desktop-windows-x86_64.zip"
+        );
+    }
+
+    #[test]
+    fn asset_matches_versioned_and_legacy_names() {
+        let linux = expected_asset_name(false);
+        let windows = expected_asset_name(true);
+        let macos = expected_asset_name_for(false, true);
+
+        assert!(asset_matches(linux, linux));
+        assert!(asset_matches(
+            "komakit-desktop-v0.4.1-linux-x86_64.tar.gz",
+            linux
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.4.1-linux-x86_64.tar.gz.sig",
+            linux
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.4.1-windows-x86_64.zip",
+            linux
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v-linux-x86_64.tar.gz",
+            linux
+        ));
+
+        assert!(asset_matches(windows, windows));
+        assert!(asset_matches(
+            "komakit-desktop-v0.4.1-windows-x86_64.zip",
+            windows
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.4.1-windows-x86_64.zip.sig",
+            windows
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.4.1-linux-x86_64.tar.gz",
+            windows
+        ));
+
+        assert!(asset_matches(macos, macos));
+        assert!(asset_matches(
+            "komakit-desktop-v0.5.0-macos-arm64.zip",
+            macos
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.5.0-macos-arm64.zip.sig",
+            macos
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.5.0-linux-x86_64.tar.gz",
+            macos
+        ));
+        assert!(!asset_matches(
+            "komakit-desktop-v0.5.0-windows-x86_64.zip",
+            macos
+        ));
+        assert!(!asset_matches("komakit-desktop-v-macos-arm64.zip", macos));
     }
 
     #[test]
@@ -983,6 +1240,55 @@ mod tests {
 
         assert!(!base.join(BACKUP_DIR_NAME).exists());
         assert!(!base.join(STAGING_DIR_NAME).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_macos_app_bundle_detects_resources_marker_and_sidecar() {
+        let base = make_temp_dir("mac-bundle-detect");
+
+        let empty_app = base.join("Empty.app");
+        fs::create_dir_all(empty_app.join("Contents/Resources")).unwrap();
+        assert!(!is_macos_app_bundle(&empty_app));
+
+        let marker_app = base.join("Marker.app");
+        fs::create_dir_all(marker_app.join("Contents/Resources")).unwrap();
+        fs::write(
+            marker_app
+                .join("Contents/Resources")
+                .join(MAC_INSTALL_MARKER),
+            b"",
+        )
+        .unwrap();
+        assert!(is_macos_app_bundle(&marker_app));
+
+        let sidecar_app = base.join("Sidecar.app");
+        fs::create_dir_all(sidecar_app.join("Contents/Resources/desktop-core-sidecar")).unwrap();
+        assert!(is_macos_app_bundle(&sidecar_app));
+
+        let not_app = base.join("NotAnApp");
+        fs::create_dir_all(not_app.join("Contents/Resources/desktop-core-sidecar")).unwrap();
+        assert!(!is_macos_app_bundle(&not_app));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_windows_tar_prefers_system32_and_falls_back() {
+        assert_eq!(resolve_windows_tar(None), PathBuf::from("tar"));
+
+        let base = make_temp_dir("resolve-win-tar");
+        assert_eq!(
+            resolve_windows_tar(Some(base.as_os_str())),
+            PathBuf::from("tar")
+        );
+
+        let sys32 = base.join("System32");
+        fs::create_dir_all(&sys32).unwrap();
+        let tar_exe = sys32.join("tar.exe");
+        fs::write(&tar_exe, b"").unwrap();
+        assert_eq!(resolve_windows_tar(Some(base.as_os_str())), tar_exe);
+
         let _ = fs::remove_dir_all(&base);
     }
 }

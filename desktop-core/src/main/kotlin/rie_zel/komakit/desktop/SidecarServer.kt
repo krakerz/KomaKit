@@ -287,6 +287,13 @@ object SidecarServer {
             buildJsonObject { put("removed", ok) }
         }
 
+        "ext.unload" -> {
+            val pkg = params.reqStr("packageName")
+            requireNotBuiltIn(pkg)
+            unload(runtime, loadedByPkg, pkg)
+            buildJsonObject { put("unloaded", true) }
+        }
+
         "ext.load" -> {
             val apkPath = params.optStr("apkPath")
             val pkg = params.optStr("packageName")
@@ -485,8 +492,7 @@ object SidecarServer {
             }
             val pkg = params.optStr("packageName")
             val sourceId = params.optLong("sourceId")
-            // resolveSource lazy-loads, so a respawned sidecar still sends the source's headers.
-            // Failing to resolve must not fail the image.
+            // Only use source headers when the extension is already loaded; never lazy-load untrusted APKs.
             val source = if (pkg != null && sourceId != null) {
                 runCatching { resolveSource(runtime, loadedByPkg, apkByPkg, params).second }.getOrNull()
             } else {
@@ -710,11 +716,8 @@ object SidecarServer {
             require(sourceId == null || sourceId == LocalSource.ID) { "Source $sourceId not found in $pkg" }
             return pkg to runtime.localSource
         }
-        val loaded = loadedByPkg[pkg] ?: run {
-            val file = apkByPkg[pkg] ?: runtime.installer.getInstalledApkFile(pkg)
-                ?: error("Extension not loaded or installed: $pkg")
-            runtime.getOrLoadExtension(file).also { remember(runtime, loadedByPkg, apkByPkg, it, file) }
-        }
+        val loaded = loadedByPkg[pkg]
+            ?: error("Extension is not loaded (trust and load it in Extensions first): $pkg")
         val source = if (sourceId != null) {
             loaded.sources.firstOrNull { it.id == sourceId }
         } else {

@@ -69,6 +69,8 @@ pub struct AppCtx {
     pub sync_layout_cb: OptAction,
     pub set_extensions_badge_cb: OptCb<usize>,
     pub set_plugins_badge_cb: OptCb<usize>,
+    pub refresh_shortcuts_cb: OptAction,
+    pub has_overlay_plugin: Rc<Cell<bool>>,
     pub reader_title: Rc<RefCell<Option<String>>>,
     pub active_download: Rc<RefCell<Option<ActiveDownload>>>,
     pub pending_global_query: Rc<RefCell<Option<String>>>,
@@ -126,6 +128,22 @@ impl AppCtx {
         if let Some(cb) = self.set_plugins_badge_cb.borrow().as_ref() {
             cb(count);
         }
+    }
+
+    pub fn set_has_overlay_plugin(&self, active: bool) {
+        let prev = self.has_overlay_plugin.replace(active);
+        if prev != active
+            && let Some(cb) = self.refresh_shortcuts_cb.borrow().as_ref()
+        {
+            cb();
+        }
+    }
+
+    pub fn sync_overlay_plugin_state(&self, plugins: &[crate::model::PluginInfo]) {
+        let active = plugins
+            .iter()
+            .any(|p| p.active && p.enabled && p.trusted && p.has_capability("reader_overlay"));
+        self.set_has_overlay_plugin(active);
     }
 
     /// Counts installed extensions that have a newer version in cached repo entries
@@ -435,8 +453,6 @@ struct ReloadState {
     running: bool,
     /// Sidecar generation whose extensions are already loaded.
     handled: u64,
-    /// Packages last seen loaded on a healthy sidecar.
-    loaded: BTreeSet<String>,
     /// Packages that crashed the sidecar; never auto-loaded again this session.
     skip: BTreeSet<String>,
 }
@@ -455,15 +471,6 @@ struct Reload {
 enum ReloadCause {
     Startup,
     Respawn,
-}
-
-fn loaded_packages(ctx: &AppCtx) -> BTreeSet<String> {
-    ctx.extensions
-        .borrow()
-        .iter()
-        .filter(|e| e.loaded)
-        .map(|e| e.package_name.clone())
-        .collect()
 }
 
 /// Blocking part of a reload: load `wanted` packages on the sidecar and list the result.
@@ -516,9 +523,7 @@ fn reload_extensions(ctx: &AppCtx, state: &Rc<RefCell<ReloadState>>, cause: Relo
     let (wanted, skip) = {
         let mut st = state.borrow_mut();
         st.running = true;
-        let mut wanted = ctx.data.borrow().trusted_packages.clone();
-        wanted.extend(st.loaded.iter().cloned());
-        wanted.extend(loaded_packages(ctx));
+        let wanted = ctx.data.borrow().trusted_packages.clone();
         (wanted, st.skip.clone())
     };
     let ctx = ctx.clone();
@@ -626,18 +631,14 @@ pub fn start_extension_loader(ctx: &AppCtx) {
     let ctx = ctx.clone();
     glib::timeout_add_local(Duration::from_secs(1), move || {
         let changed = {
-            let mut st = state.borrow_mut();
+            let st = state.borrow();
             if st.running {
                 false
             } else if ctx.sidecar_client().take_lost() {
                 // Respawn now instead of on the user's next request.
                 true
-            } else if ctx.sidecar_client().spawn_generation() == st.handled {
-                // Snapshot now: a view may refresh the list from the new process first.
-                st.loaded = loaded_packages(&ctx);
-                false
             } else {
-                true
+                ctx.sidecar_client().spawn_generation() != st.handled
             }
         };
         if changed {

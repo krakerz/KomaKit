@@ -626,15 +626,20 @@ impl SidecarClient {
         self.blocked.lock().expect("blocked set lock poisoned")
     }
 
+    /// Stops any running sidecar process and runs `f` while holding both the request gate and
+    /// the process lock, preventing gated and ungated callers from respawning it mid-operation.
+    pub fn with_stopped<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _turn = self.gate.acquire(Priority::User);
+        let mut guard = self.inner.lock().expect("sidecar lock poisoned");
+        if let Some(proc) = guard.take() {
+            proc.kill();
+        }
+        f()
+    }
+
     /// Stops and clears the current sidecar process (next call will spawn a fresh one).
     pub fn restart(&self) -> Result<SidecarPing> {
-        {
-            let _turn = self.gate.acquire(Priority::User);
-            let old = self.inner.lock().expect("sidecar lock poisoned").take();
-            if let Some(proc) = old {
-                proc.kill();
-            }
-        }
+        self.with_stopped(|| {});
         self.ping()
     }
 
@@ -721,6 +726,10 @@ impl SidecarClient {
 
     pub fn uninstall_extension(&self, package_name: &str) -> Result<Value> {
         self.call("ext.uninstall", json!({ "packageName": package_name }))
+    }
+
+    pub fn unload_extension_pkg(&self, package_name: &str) -> Result<Value> {
+        self.call("ext.unload", json!({ "packageName": package_name }))
     }
 
     pub fn load_extension_pkg(&self, package_name: &str) -> Result<ExtensionInfo> {
@@ -1206,14 +1215,37 @@ fn java_command(start_file: &Path) -> Result<Command> {
 }
 
 fn discover_sidecar_bin() -> PathBuf {
-    let installed =
-        PathBuf::from("desktop-core/build/install/desktop-core/bin").join(SIDECAR_START);
-    let mut candidates = vec![installed.clone(), PathBuf::from("..").join(&installed)];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("desktop-core-sidecar/bin").join(SIDECAR_START));
+    let exe = std::env::current_exe().ok();
+    discover_sidecar_bin_from(exe.as_deref(), Path::new("."))
+}
+
+fn discover_sidecar_bin_from(exe: Option<&Path>, cwd_base: &Path) -> PathBuf {
+    let installed = cwd_base
+        .join("desktop-core/build/install/desktop-core/bin")
+        .join(SIDECAR_START);
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe.and_then(Path::parent) {
+        candidates.push(
+            dir.join("desktop-core-sidecar")
+                .join("bin")
+                .join(SIDECAR_START),
+        );
+        if let Some(contents) = dir.parent() {
+            candidates.push(
+                contents
+                    .join("Resources")
+                    .join("desktop-core-sidecar")
+                    .join("bin")
+                    .join(SIDECAR_START),
+            );
+        }
     }
+    candidates.push(installed.clone());
+    candidates.push(
+        cwd_base
+            .join("../desktop-core/build/install/desktop-core/bin")
+            .join(SIDECAR_START),
+    );
     candidates
         .into_iter()
         .find(|c| c.is_file())
@@ -1660,5 +1692,79 @@ cat >/dev/null
         let reply: PluginUninstallReply =
             serde_json::from_str(r#"{"removed":true}"#).expect("decode plugin.uninstall reply");
         assert!(reply.removed);
+    }
+
+    #[test]
+    fn discover_sidecar_bin_prefers_bundle_and_macos_resources() {
+        let root =
+            std::env::temp_dir().join(format!("komakit_discover_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // CWD dev build also exists, to verify bundle locations win even when CWD has one.
+        let cwd = root.join("repo");
+        let cwd_sidecar = cwd
+            .join("desktop-core/build/install/desktop-core/bin")
+            .join(SIDECAR_START);
+        std::fs::create_dir_all(cwd_sidecar.parent().expect("parent")).expect("create cwd sidecar");
+        std::fs::write(&cwd_sidecar, b"").expect("write cwd sidecar");
+
+        // 1. Linux/Windows sibling bundle layout: <exe_dir>/desktop-core-sidecar/bin/...
+        let flat_exe = root.join("flat/komakit-gtk");
+        let flat_sidecar = root
+            .join("flat/desktop-core-sidecar/bin")
+            .join(SIDECAR_START);
+        std::fs::create_dir_all(flat_sidecar.parent().expect("parent"))
+            .expect("create flat sidecar");
+        std::fs::write(&flat_sidecar, b"").expect("write flat sidecar");
+        assert_eq!(
+            discover_sidecar_bin_from(Some(&flat_exe), &cwd),
+            flat_sidecar
+        );
+
+        // 2. macOS app bundle layout: <Contents>/Resources/desktop-core-sidecar/bin/...
+        let mac_exe = root.join("KomaKit.app/Contents/MacOS/komakit-gtk");
+        let mac_sidecar = root
+            .join("KomaKit.app/Contents/Resources/desktop-core-sidecar/bin")
+            .join(SIDECAR_START);
+        std::fs::create_dir_all(mac_sidecar.parent().expect("parent")).expect("create mac sidecar");
+        std::fs::write(&mac_sidecar, b"").expect("write mac sidecar");
+        let found_mac = discover_sidecar_bin_from(Some(&mac_exe), &cwd);
+        assert_eq!(found_mac, mac_sidecar);
+        assert!(
+            !found_mac
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "expected clean path without '..': {found_mac:?}"
+        );
+
+        // 3. No bundle sidecar falls back to CWD dev build.
+        let bare_exe = root.join("bare/komakit-gtk");
+        assert_eq!(
+            discover_sidecar_bin_from(Some(&bare_exe), &cwd),
+            cwd_sidecar
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn with_stopped_terminates_running_process() {
+        let client = SidecarClient::new(None);
+        let proc = Arc::new(fake_sidecar("cat >/dev/null"));
+        *client.inner.lock().expect("sidecar lock poisoned") = Some(Arc::clone(&proc));
+
+        let ran = client.with_stopped(|| {
+            assert!(proc.is_dead(), "process should be stopped inside closure");
+            42
+        });
+        assert_eq!(ran, 42);
+        assert!(
+            client
+                .inner
+                .lock()
+                .expect("sidecar lock poisoned")
+                .is_none(),
+            "client.inner should be cleared"
+        );
     }
 }
