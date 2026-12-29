@@ -310,6 +310,13 @@ class ReaderActivity : BaseActivity() {
                     is ReaderViewModel.Event.SetCoverResult -> {
                         onSetAsCoverResult(event.result)
                     }
+                    is ReaderViewModel.Event.RetriedFailedPluginPages -> {
+                        if (event.count > 0) {
+                            toast(stringResource(KMR.strings.plugin_overlay_retrying_failed, event.count))
+                        } else {
+                            toast(KMR.strings.plugin_overlay_no_failed_pages)
+                        }
+                    }
                 }
             }
             .launchIn(lifecycleScope)
@@ -771,6 +778,7 @@ class ReaderActivity : BaseActivity() {
             onClickShiftPage = ::shiftDoublePages,
             pluginOverlay = state.pluginOverlay,
             onTogglePluginOverlay = viewModel::togglePluginOverlay,
+            onRetryFailedPluginPages = viewModel::retryFailedPluginPages,
             pluginActions = state.pluginActions,
             onPluginAction = { viewModel.onPluginAction(it.pluginId, it.action.id) },
             // SY <--

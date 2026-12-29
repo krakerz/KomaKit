@@ -1134,6 +1134,8 @@ pub struct OverlayBox {
 pub struct OverlayResult {
     #[serde(default)]
     pub boxes: Vec<OverlayBox>,
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// Page context passed to reader plugins.
@@ -1514,6 +1516,7 @@ mod plugin_model_tests {
         });
         let res: OverlayResult = serde_json::from_value(raw).expect("parse overlay");
         assert_eq!(res.boxes.len(), 1);
+        assert!(!res.partial);
         assert_eq!(res.boxes[0].style, BoxTextStyle::default());
         assert_eq!(
             res.boxes[0].mask.as_ref().map(|m| m.mime_type.as_str()),
@@ -1522,6 +1525,18 @@ mod plugin_model_tests {
         let back = serde_json::to_string(&res).expect("re-serialize overlay");
         let parsed: OverlayResult = serde_json::from_str(&back).expect("re-parse overlay");
         assert_eq!(parsed, res);
+
+        let partial_raw = serde_json::json!({
+            "boxes": [],
+            "partial": true
+        });
+        let partial_res: OverlayResult =
+            serde_json::from_value(partial_raw).expect("parse partial overlay");
+        assert!(partial_res.partial);
+        let partial_back = serde_json::to_string(&partial_res).expect("re-serialize partial");
+        let partial_parsed: OverlayResult =
+            serde_json::from_str(&partial_back).expect("re-parse partial");
+        assert_eq!(partial_parsed, partial_res);
     }
 
     #[test]

@@ -301,6 +301,9 @@
     <string name="plugin_changelog_empty">No release notes provided.</string>
     <string name="plugin_changelog_open_release">View release</string>
     <string name="plugin_overlay_toggle">Plugin overlay</string>
+    <string name="plugin_overlay_retry_failed">Re-translate failed pages</string>
+    <string name="plugin_overlay_retrying_failed">Retrying %1$d failed page(s)…</string>
+    <string name="plugin_overlay_no_failed_pages">No failed pages to retry</string>
     <string name="pref_show_plugin_overlay_borders">Show plugin overlay borders</string>
     <string name="plugin_box_original">Original</string>
     <string name="plugin_box_translation">Translation</string>

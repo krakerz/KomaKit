@@ -81,6 +81,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     var onViewClicked: (() -> Unit)? = null
 
     private var overlayView: PluginOverlayView? = null
+    private var onRetryOverlay: (() -> Unit)? = null
     private val overlayMapper = OverlayMapper { nx, ny, out ->
         val view = (pageView as? SubsamplingScaleImageView)?.takeIf { it.isReady }
         view != null && view.sourceToViewCoord(nx * view.sWidth, ny * view.sHeight, out) != null
@@ -207,8 +208,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
         state: PageOverlayState?,
         showBorders: Boolean = true,
         prefetchProgress: PrefetchProgress? = null,
+        onRetryOverlay: (() -> Unit)? = null,
     ) {
         if (state == null || state is PageOverlayState.Hidden) {
+            this.onRetryOverlay = null
             overlayView?.let {
                 it.setState(PageOverlayState.Hidden)
                 it.prefetchProgress = null
@@ -216,6 +219,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             }
             return
         }
+        this.onRetryOverlay = onRetryOverlay
         val overlay = overlayView ?: PluginOverlayView(context).also {
             it.mapper = overlayMapper
             overlayView = it
@@ -230,6 +234,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
     /** The overlay box under ([x], [y]) in this view's coordinates, or null. */
     fun pluginOverlayHit(x: Float, y: Float): RenderBox? =
         overlayView?.takeIf { it.isVisible }?.hitTest(x, y)
+
+    /** The retry callback when ([x], [y]) hits a visible failed/partial status dot, or null. */
+    fun pluginOverlayRetry(x: Float, y: Float): (() -> Unit)? =
+        overlayView?.takeIf { it.isVisible && it.hitTestRetryDot(x, y) }?.let { onRetryOverlay }
 
     /**
      * Check if the image can be panned to the left

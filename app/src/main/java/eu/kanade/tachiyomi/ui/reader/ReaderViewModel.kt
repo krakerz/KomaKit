@@ -1313,6 +1313,27 @@ class ReaderViewModel @JvmOverloads constructor(
         pluginOverlay.toggleVisible()
     }
 
+    fun retryPluginPage(page: ReaderPage) {
+        val chapterId = page.chapter.chapter.id ?: return
+        pluginOverlay.invalidatePage(chapterId, page.index)
+    }
+
+    fun retryFailedPluginPages() {
+        val currentChapter = state.value.currentChapter
+        val chapterId = currentChapter?.chapter?.id
+        val pages = currentChapter?.pages
+        if (chapterId == null || pages.isNullOrEmpty()) {
+            eventChannel.trySend(Event.RetriedFailedPluginPages(0))
+            return
+        }
+        val visibleIndex = (state.value.currentPage - 1).takeIf { it in pages.indices }
+        val visibleIndices = if (visibleIndex != null) setOf(visibleIndex) else emptySet()
+        val count = pluginOverlay.retryFailedPages(chapterId, pages, visibleIndices) { page ->
+            pluginPageContext(page, withBounds = false)
+        }
+        eventChannel.trySend(Event.RetriedFailedPluginPages(count))
+    }
+
     fun onPluginAction(pluginId: String, actionId: String) {
         pluginActions.onAction(pluginId, actionId, currentSession(state.value.currentChapter))
     }
@@ -1798,5 +1819,6 @@ class ReaderViewModel @JvmOverloads constructor(
             // SY <--
         ) : Event
         data class CopyImage(val uri: Uri) : Event
+        data class RetriedFailedPluginPages(val count: Int) : Event
     }
 }

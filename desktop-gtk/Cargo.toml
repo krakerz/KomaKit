@@ -1,6 +1,6 @@
 [package]
 name = "komakit-gtk"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Native GTK4/Libadwaita desktop frontend for KomaKit with JVM sidecar isolation"
 

@@ -293,7 +293,12 @@ class WebtoonPageHolder(
                 viewer.activity.viewModel.pluginOverlay.prefetchProgress,
             ) { state, showBorders, prefetchProgress -> Triple(state, showBorders, prefetchProgress) }
                 .collect { (state, showBorders, prefetchProgress) ->
-                    frame.setPluginOverlay(state, showBorders, prefetchProgress)
+                    frame.setPluginOverlay(
+                        state,
+                        showBorders,
+                        prefetchProgress,
+                        onRetryOverlay = { viewer.activity.viewModel.retryPluginPage(page) },
+                    )
                 }
         }
     }
