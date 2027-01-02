@@ -195,6 +195,7 @@
     <string name="migrationConfigScreen_smartSearchSingleEntrySubtitle">If enabled, automatically picks the best match result. Otherwise, shows all search results for manual selection.</string>
     <!-- Misc -->
     <string name="job_failed_schedule_update_check">Failed to schedule automatic library update: %s</string>
+    <string name="library_export_failed">Couldn't export the library</string>
     <string name="job_failed_schedule_backup_check">Failed to schedule automatic backup: %s</string>
     <!-- Library update schedule -->
     <string name="update_custom">Custom</string>
@@ -324,4 +325,6 @@
     <string name="plugin_auto_enable_header">Reader</string>
     <string name="plugin_auto_enable_categories">Auto-enable categories</string>
     <string name="plugin_auto_enable_categories_all">All categories</string>
+    <string name="pref_export_diagnostic_logs">Export diagnostic logs</string>
+    <string name="pref_export_diagnostic_logs_summary">Saves anonymized app, error, and crash logs to a .zip for issue reports</string>
 </resources>

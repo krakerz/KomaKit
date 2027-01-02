@@ -3,6 +3,7 @@ package eu.kanade.presentation.webview
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.os.Message
+import android.webkit.HttpAuthHandler
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
@@ -11,18 +12,32 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +52,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import cafe.adriel.voyager.core.stack.mutableStateStackOf
@@ -51,13 +68,19 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.ui.webview.HttpBasicCredentials
+import eu.kanade.tachiyomi.ui.webview.HttpSourceBasicAuth
 import eu.kanade.tachiyomi.util.system.getHtml
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.setUserAgent
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
@@ -75,6 +98,12 @@ class WebViewWindow(webContent: WebContent, val navigator: WebViewNavigator) {
     }
 }
 
+private data class PendingHttpAuth(
+    val host: String,
+    val realm: String?,
+    val handler: HttpAuthHandler,
+)
+
 @Composable
 fun WebViewScreenContent(
     onNavigateUp: () -> Unit,
@@ -86,6 +115,7 @@ fun WebViewScreenContent(
     onClearCookies: (String) -> Unit,
     headers: Map<String, String> = emptyMap(),
     onUrlChange: (String) -> Unit = {},
+    onResolveHttpAuth: (suspend (host: String, realm: String?) -> HttpBasicCredentials?)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
 
@@ -107,12 +137,24 @@ fun WebViewScreenContent(
     var currentUrl by remember { mutableStateOf(url) }
     var showCloudflareHelp by remember { mutableStateOf(false) }
     var isActive by remember { mutableStateOf(true) }
+    val autoAuthAttempted = remember { mutableSetOf<Pair<String, String>>() }
+    val inFlightAuth = remember { mutableMapOf<Pair<String, String>, Deferred<HttpBasicCredentials?>>() }
+    var pendingAuthDialog by remember { mutableStateOf<PendingHttpAuth?>(null) }
+
+    fun showAuthDialog(host: String, realm: String?, handler: HttpAuthHandler) {
+        pendingAuthDialog?.handler?.cancel()
+        pendingAuthDialog = PendingHttpAuth(host, realm, handler)
+    }
     // KMK -->
     var isRendererGone by remember { mutableStateOf(false) }
     // KMK <--
 
     DisposableEffect(Unit) {
-        onDispose { isActive = false }
+        onDispose {
+            isActive = false
+            pendingAuthDialog?.handler?.cancel()
+            pendingAuthDialog = null
+        }
     }
 
     val headersHost = remember { url.toUri().host }
@@ -170,7 +212,68 @@ fun WebViewScreenContent(
                 return false
             }
 
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?,
+            ) {
+                if (handler == null) return
+                if (!isActive || host.isNullOrBlank()) {
+                    handler.cancel()
+                    return
+                }
+
+                val key = (HttpSourceBasicAuth.normalizeHost(host) ?: host.lowercase()) to realm.orEmpty()
+                val existingDeferred = inFlightAuth[key]
+                if (existingDeferred != null) {
+                    scope.launch {
+                        val creds = existingDeferred.await()
+                        if (!isActive) {
+                            handler.cancel()
+                            return@launch
+                        }
+                        if (creds != null) {
+                            handler.proceed(creds.username, creds.password)
+                        } else {
+                            showAuthDialog(host, realm, handler)
+                        }
+                    }
+                } else if (onResolveHttpAuth != null && autoAuthAttempted.add(key)) {
+                    val deferred = scope.async(Dispatchers.IO) {
+                        withTimeoutOrNull(2_000L) {
+                            onResolveHttpAuth(host, realm)
+                        }
+                    }
+                    inFlightAuth[key] = deferred
+                    scope.launch {
+                        val creds = try {
+                            deferred.await()
+                        } finally {
+                            if (inFlightAuth[key] === deferred) {
+                                inFlightAuth.remove(key)
+                            }
+                        }
+                        if (!isActive) {
+                            handler.cancel()
+                            return@launch
+                        }
+                        if (creds != null) {
+                            handler.proceed(creds.username, creds.password)
+                        } else {
+                            showAuthDialog(host, realm, handler)
+                        }
+                    }
+                } else {
+                    showAuthDialog(host, realm, handler)
+                }
+            }
+
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // KMK -->
+                // The WebView outlives the screen, and navigating up then would close the screen the user is on now
+                if (!isActive) return true
+                // KMK <--
                 // KMK -->
                 // The WebViews of popup windows stay alive with this client and share the renderer, so each one
                 // reports its death; close the screen only once
@@ -407,4 +510,98 @@ fun WebViewScreenContent(
             )
         }
     }
+
+    pendingAuthDialog?.let { dialog ->
+        key(dialog) {
+            HttpAuthDialog(
+                host = dialog.host,
+                realm = dialog.realm,
+                onConfirm = { username, password ->
+                    val handler = dialog.handler
+                    pendingAuthDialog = null
+                    handler.proceed(username, password)
+                },
+                onDismiss = {
+                    val handler = dialog.handler
+                    pendingAuthDialog = null
+                    handler.cancel()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun HttpAuthDialog(
+    host: String,
+    realm: String?,
+    onConfirm: (username: String, password: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val username = rememberTextFieldState()
+    val password = rememberTextFieldState()
+    var hidePassword by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(MR.strings.login)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = if (realm.isNullOrBlank()) host else "$host ($realm)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    state = username,
+                    label = { Text(text = stringResource(MR.strings.username)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+                OutlinedSecureTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    state = password,
+                    label = { Text(text = stringResource(MR.strings.password)) },
+                    trailingIcon = {
+                        IconButton(onClick = { hidePassword = !hidePassword }) {
+                            Icon(
+                                imageVector = if (hidePassword) {
+                                    Icons.Filled.Visibility
+                                } else {
+                                    Icons.Filled.VisibilityOff
+                                },
+                                contentDescription = null,
+                            )
+                        }
+                    },
+                    textObfuscationMode = if (hidePassword) {
+                        TextObfuscationMode.Hidden
+                    } else {
+                        TextObfuscationMode.Visible
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    onKeyboardAction = {
+                        onConfirm(username.text.toString(), password.text.toString())
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onConfirm(username.text.toString(), password.text.toString())
+                },
+            ) {
+                Text(text = stringResource(MR.strings.action_ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
 }

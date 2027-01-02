@@ -39,6 +39,7 @@ class WebViewScreen(
             onShare = { screenModel.shareWebpage(context, it) },
             onOpenInBrowser = { screenModel.openInBrowser(context, it) },
             onClearCookies = screenModel::clearCookies,
+            onResolveHttpAuth = { host, realm -> screenModel.resolveHttpAuth(url, host, realm) },
         )
 
         // KMK -->

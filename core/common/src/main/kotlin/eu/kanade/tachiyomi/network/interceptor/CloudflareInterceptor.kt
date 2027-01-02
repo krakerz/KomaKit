@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.util.system.isOutdated
 import eu.kanade.tachiyomi.util.system.toWebViewHeaders
 import eu.kanade.tachiyomi.util.system.toast
+import exh.log.xLogE
 import logcat.LogPriority
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -49,6 +50,12 @@ class CloudflareInterceptor(
     private val solveAttempts = ConcurrentHashMap<String, Int>()
     // KMK <--
 
+    // KMK -->
+    // Which of a host's attempts was the last for each site it redirects to, as one for another site says nothing about
+    // this one's challenge. The same host if it didn't redirect.
+    private val lastAttempts = ConcurrentHashMap<Pair<String, String>, Int>()
+    // KMK <--
+
     private val listenerScript = """
         addEventListener("message", ({data}) => {
             if (data?.source === "cloudflare-challenge") {
@@ -64,30 +71,58 @@ class CloudflareInterceptor(
         return response.header("cf-mitigated") == "challenge" && response.header("Server") in SERVER_CHECK
     }
 
-    override fun intercept(chain: Interceptor.Chain): Response {
+    // KMK -->
+    override fun intercept(chain: Interceptor.Chain): Response = intercept(chain, isRetry = false)
+
+    private fun intercept(chain: Interceptor.Chain, isRetry: Boolean): Response {
+        // KMK <--
         val request = chain.request()
         val lock = hostLocks.computeIfAbsent(request.url.host) { ReentrantReadWriteLock() }
 
         // KMK -->
         val host = request.url.host
-        val (response, clearance, attempt) = lock.read {
-            val response = chain.proceed(request)
-            if (!shouldIntercept(response)) return response
-            Triple(response, clearance(request.url), solveAttempts[host])
+        // Only wait here for a solve that is running, and send the request without the lock: a source's interceptor can
+        // wait for a request of its own to the same host on another thread, which would never get the write lock while
+        // this one held the read lock. Reading the clearance before sending also notices one earned meanwhile outside
+        // the lock, by the WebView screen or a request to another subdomain.
+        val (clearanceBefore, attempt) = lock.read { clearance(request.url) to solveAttempts[host] }
+        val response = chain.proceed(request)
+        if (!shouldIntercept(response)) return response
+        // The site may have redirected the request and challenged it there. That is where it has to be solved, and where
+        // the clearance is stored: one for https isn't even visible from http.
+        val challenged = response.request
+        val clearance = if (challenged.url.origin() == request.url.origin()) {
+            clearanceBefore
+        } else {
+            response.sentClearance()
         }
+        val site = host to challenged.url.host
+        var isClearedMeanwhile = false
         // KMK <--
 
-        // write releases the read hold of a request made from within another to the same host, like an extension
-        // refreshing a token, which would otherwise wait on itself
+        // KMK -->
+        // No request is sent while its thread holds this lock, so one made from within another to the same host, like an
+        // extension refreshing a token, can't wait on itself
+        // KMK <--
         lock.write {
-            // Another request may have solved the challenge while this one waited
-            if (isCleared(request.url, clearance)) {
+            // KMK -->
+            // The wait for another request's solve can be long enough for this one to not be needed anymore
+            if (chain.call().isCanceled()) {
                 response.close()
+                throw IOException("Canceled")
+            }
+            // KMK <--
+            // Another request may have solved the challenge while this one waited
+            if (isCleared(/* KMK --> */ challenged.url /* KMK <-- */, clearance)) {
+                response.close()
+                // KMK -->
+                isClearedMeanwhile = true
+                // KMK <--
             } else {
                 // KMK -->
                 // Another request tried to solve it while this one waited and failed, so opening another WebView for
                 // the same challenge would only fail again after keeping every request to the host waiting
-                if (solveAttempts[host] != attempt) {
+                if (/* KMK --> */ (lastAttempts[site] ?: 0) > (attempt ?: 0) /* KMK <-- */) {
                     response.close()
                     throw IOException(context.stringResource(MR.strings.information_cloudflare_bypass_failure))
                 }
@@ -95,25 +130,42 @@ class CloudflareInterceptor(
                 if (!prepareWebView()) return response
                 // KMK -->
                 try {
-                    solve(request, response, clearance)
+                    solve(/* KMK --> */ challenged /* KMK <-- */, response, clearance)
                 } finally {
-                    solveAttempts.merge(host, 1, Int::plus)
+                    /* KMK --> */ lastAttempts[site] = /* KMK <-- */ solveAttempts.merge(host, 1, Int::plus)!!
                 }
                 // KMK <--
             }
         }
 
+        // KMK -->
+        // Solve the challenge after all if the new clearance doesn't work either
+        if (isClearedMeanwhile && !isRetry) return intercept(chain, isRetry = true)
+        // KMK <--
         return chain.proceed(request)
     }
 
     override fun intercept(chain: Interceptor.Chain, request: Request, response: Response): Response {
-        solve(request, response, clearance(request.url))
+        // KMK -->
+        solve(response.request, response, clearance(response.request.url))
+        // KMK <--
         return chain.proceed(request)
     }
 
     private fun clearance(url: HttpUrl): String? {
         return cookieManager.get(url).firstOrNull { it.name == "cf_clearance" }?.value
     }
+
+    // KMK -->
+    /** The clearance this response's request was sent with, which only the request OkHttp sent over the network has. */
+    private fun Response.sentClearance(): String? {
+        return networkResponse?.request?.header("Cookie").orEmpty()
+            .split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("cf_clearance=") }
+            ?.substringAfter("=")
+    }
+    // KMK <--
 
     private fun isCleared(url: HttpUrl, previousClearance: String?): Boolean {
         val clearance = clearance(url)
@@ -131,6 +183,10 @@ class CloudflareInterceptor(
         catch (e: CloudflareBypassException) {
             throw IOException(context.stringResource(MR.strings.information_cloudflare_bypass_failure), e)
         } catch (e: Exception) {
+            // KMK -->
+            // Throwing it cleared the flag, which whoever runs this thread may still check
+            if (e is InterruptedException) Thread.currentThread().interrupt()
+            // KMK <--
             throw IOException(e)
         }
     }
@@ -147,7 +203,6 @@ class CloudflareInterceptor(
         var challengeFound = false
         var cloudflareBypassed = false
         var challengeFailed = false
-        var isWebViewOutdated = false
         var isRenderProcessGone = false
 
         val origRequestUrl = originalRequest.url.toString()
@@ -161,7 +216,23 @@ class CloudflareInterceptor(
         }
         val headers = originalRequest.headers.toWebViewHeaders()
 
-        executor.execute {
+        // KMK -->
+        var hasWebViewFailed = false
+
+        // Anything the WebView throws on the main thread, like while it is being updated, would kill the app
+        fun executeCatching(block: () -> Unit) = executor.execute {
+            try {
+                block()
+            } catch (e: Throwable) {
+                // Only the host, as this also goes to the log file and Crashlytics
+                xLogE("WebView failed during Cloudflare bypass: host=${originalRequest.url.host}", e)
+                hasWebViewFailed = true
+                latch.countDown()
+            }
+        }
+        // KMK <--
+
+        /* KMK --> */ executeCatching /* KMK <-- */ {
             webview = createWebView(originalRequest)
 
             fun onChallengeEvent(event: String) {
@@ -254,16 +325,34 @@ class CloudflareInterceptor(
             webview.loadUrl(challengeUrl, headers)
         }
 
-        latch.awaitFor30Seconds()
+        // KMK -->
+        // The WebView has to be destroyed even if this thread is interrupted
+        val interruption = try {
+            // KMK <--
+            latch.awaitFor30Seconds()
+            // KMK -->
+            null
+        } catch (e: InterruptedException) {
+            e
+        }
+        // KMK <--
 
-        executor.execute {
+        /* KMK --> */ executeCatching /* KMK <-- */ {
+            // KMK -->
+            // After a failed setup, only destroy the WebView: what threw there may throw here too
+            // KMK <--
             // Only destroy can be called on a WebView whose renderer is gone
-            if (!cloudflareBypassed && !isRenderProcessGone) {
-                isWebViewOutdated = webview?.isOutdated() == true
+            if (
+                !cloudflareBypassed && !isRenderProcessGone &&
+                /* KMK --> */ !hasWebViewFailed && interruption == null && /* KMK <-- */
+                webview?.isOutdated() == true
+            ) {
+                // Prompt user to update WebView if it seems too outdated
+                context.toast(MR.strings.information_webview_outdated, Toast.LENGTH_LONG)
             }
 
             webview?.run {
-                if (!isRenderProcessGone) {
+                if (!isRenderProcessGone/* KMK --> */ && !hasWebViewFailed/* KMK <-- */) {
                     if (useIsolatedWorld) {
                         WebViewCompat.removeWebMessageListener(
                             this,
@@ -276,19 +365,23 @@ class CloudflareInterceptor(
                     listenerScriptHandler?.remove()
                     stopLoading()
                 }
-                destroy()
             }
         }
+        // KMK -->
+        // Apart from the block above, so it runs even if that one throws
+        executeCatching { webview?.destroy() }
+
+        if (interruption != null) throw interruption
+        // KMK <--
 
         // Throw exception if we failed to bypass Cloudflare
         if (!cloudflareBypassed) {
+            // KMK -->
+            // The WebView screen may have earned a clearance meanwhile: retry with it rather than remove it
+            if (!challengeFailed && isCleared(originalRequest.url, originalClearance)) return
+            // KMK <--
             // A clearance from a failed challenge would only be rejected again
             cookieManager.remove(originalRequest.url, COOKIE_NAMES, 0)
-            // Prompt user to update WebView if it seems too outdated
-            if (isWebViewOutdated) {
-                context.toast(MR.strings.information_webview_outdated, Toast.LENGTH_LONG)
-            }
-
             throw CloudflareBypassException()
         }
     }

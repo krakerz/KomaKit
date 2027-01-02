@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.9.0] — 2027-01-02
+
+### Added
+- In-app WebView now automatically forwards HTTP Basic Auth credentials from the source (such as Suwayomi, Komga, or reverse-proxied servers) for the source's own host, with a fallback sign-in dialog when credentials are missing or rejected
+- Replaced crash log text dump with an anonymized diagnostic `.zip` exporter (`Settings → Advanced → Export diagnostic logs` and Crash screen) bundling device info, installed extensions/plugins, app-PID logcat, and recent app logs with automatic redaction of credentials, tokens, cookies, emails, installation IDs, personal hostnames, and private IPs
+
+### Changed
+- Simplified and recentered the KomaKit notification/store PNG icons (`main`, `debug`, and `beta`) by removing the redundant `コマキット` / `KomaKit` text beneath the `コマ` badge
+
+### Fixed
+- Library update notifications on Android 16/17 now auto-collapse into a single expandable summary card when more than 5 titles have new chapters (clearing stale per-title notifications and capping active per-title cards to 5 across consecutive runs), resize notification cover bitmaps, and load covers off the main thread
+- Fixed a reader `StackOverflowError` crash when a page fails to decode (`ReaderPageImageView`)
+- Fixed Android killing the app in the background (`DEPENDENCY DIED`) by closing idle log file streams after each burst and flushing pending logs on uncaught crashes
+- Hardened Cloudflare WebView bypass: moved the outdated-WebView toast to the main thread, eliminated host read-lock deadlocks and stray WebViews on cancelled or failed solves, preserved clearance earned in the interactive WebView screen, handled redirected challenge hosts, and expired partitioned `cf_clearance` cookies properly
+- Bumped UniFile and updated file writes across image saving (`"wt"`), CSV library export (with rollback on failure and error toast), and local source `.noxml` / cover replacement (reading the source image before truncating the target) to prevent file corruption on Android 10+
+- Prevented a closed WebView or Discord login WebView whose renderer dies later from popping the user's currently active screen
+- Preserved an existing library entry's `dateAdded` timestamp when merging during backup restore
+- Serialized concurrent tracker operations per manga/tracker (`TrackRequestLock`) so stale or in-flight updates, refreshes, and delayed tracking jobs cannot overwrite newer tracker state or resurrect removed entries
+
 ## [Desktop 0.6.0] — 2026-12-29
 
 ### Added
