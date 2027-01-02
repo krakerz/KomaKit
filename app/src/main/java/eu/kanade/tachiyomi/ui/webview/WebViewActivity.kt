@@ -63,9 +63,10 @@ class WebViewActivity : BaseActivity() {
         assistUrl = url
 
         var headers = emptyMap<String, String>()
-        (sourceManager.get(intent.extras!!.getLong(SOURCE_KEY)) as? HttpSource)?.let { source ->
+        val source = sourceManager.get(intent.extras!!.getLong(SOURCE_KEY)) as? HttpSource
+        source?.let {
             try {
-                headers = source.headers.toWebViewHeaders()
+                headers = it.headers.toWebViewHeaders()
                 // KMK -->
                 // Throwable, not Exception: an Error from the extension's headersBuilder() (TODO(), a class missing
                 // from the app) would crash the app instead of opening the page without the source's headers
@@ -86,6 +87,9 @@ class WebViewActivity : BaseActivity() {
                 onShare = this::shareWebpage,
                 onOpenInBrowser = this::openInBrowser,
                 onClearCookies = this::clearCookies,
+                onResolveHttpAuth = source?.let { src ->
+                    { host, realm -> HttpSourceBasicAuth.resolveFromSource(src, url, host, realm) }
+                },
             )
         }
         // AM (DISCORD) -->

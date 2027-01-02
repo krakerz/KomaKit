@@ -71,8 +71,10 @@ import eu.kanade.tachiyomi.data.sync.service.GoogleDriveService
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.util.system.DeviceUtil
 import eu.kanade.tachiyomi.util.system.toast
+import exh.log.xLogE
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -437,17 +439,29 @@ object SettingsDataScreen : SearchableSettings {
         ) { uri ->
             uri?.let {
                 scope.launch {
-                    LibraryExporter.exportToCsv(
-                        context = context,
-                        uri = it,
-                        favorites = favorites,
-                        options = exportOptions,
-                        onExportComplete = {
-                            scope.launch(Dispatchers.Main) {
-                                context.toast(MR.strings.library_exported)
-                            }
-                        },
-                    )
+                    // KMK -->
+                    try {
+                        // KMK <--
+                        LibraryExporter.exportToCsv(
+                            context = context,
+                            uri = it,
+                            favorites = favorites,
+                            options = exportOptions,
+                            onExportComplete = {
+                                scope.launch(Dispatchers.Main) {
+                                    context.toast(MR.strings.library_exported)
+                                }
+                            },
+                        )
+                        // KMK -->
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // The storage can be full, or its provider can refuse to replace the file
+                        xLogE("Couldn't export the library", e)
+                        context.toast(KMR.strings.library_export_failed)
+                    }
+                    // KMK <--
                 }
             }
         }

@@ -130,8 +130,8 @@ object SettingsAdvancedScreen : SearchableSettings {
 
         return listOf(
             Preference.PreferenceItem.TextPreference(
-                title = stringResource(MR.strings.pref_dump_crash_logs),
-                subtitle = stringResource(MR.strings.pref_dump_crash_logs_summary),
+                title = stringResource(KMR.strings.pref_export_diagnostic_logs),
+                subtitle = stringResource(KMR.strings.pref_export_diagnostic_logs_summary),
                 onClick = {
                     scope.launch {
                         CrashLogUtil(context).dumpLogs()

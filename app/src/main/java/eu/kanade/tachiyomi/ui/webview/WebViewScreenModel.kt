@@ -59,4 +59,9 @@ class WebViewScreenModel(
     }
 
     fun defaultUserAgentProvider() = network.defaultUserAgentProvider()
+
+    suspend fun resolveHttpAuth(url: String, host: String, realm: String?): HttpBasicCredentials? {
+        val source = sourceId?.let { sourceManager.get(it) as? HttpSource } ?: return null
+        return HttpSourceBasicAuth.resolveFromSource(source, url, host, realm)
+    }
 }

@@ -26,12 +26,13 @@ import eu.kanade.tachiyomi.util.lang.chop
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.getBitmapOrNull
 import eu.kanade.tachiyomi.util.system.notificationBuilder
+import eu.kanade.tachiyomi.util.system.notificationManager
 import eu.kanade.tachiyomi.util.system.notify
 import kotlinx.coroutines.DelicateCoroutinesApi
 import tachiyomi.core.common.Constants
 import tachiyomi.core.common.i18n.pluralStringResource
 import tachiyomi.core.common.i18n.stringResource
-import tachiyomi.core.common.util.lang.launchUI
+import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.manga.model.Manga
@@ -177,31 +178,55 @@ class LibraryUpdateNotifier(
      * @param updates a list of manga with new updates.
      */
     fun showUpdateNotifications(updates: List<Pair<Manga, Array<Chapter>>>) {
-        // Parent group notification
+        if (updates.isEmpty()) {
+            return
+        }
+
+        val hideContent = securityPreferences.hideNotificationContent.get()
+        val postIndividual = shouldPostIndividualNotifications(updates.size, hideContent)
+
+        val activeChildren = try {
+            context.notificationManager.activeNotifications
+                .filter { sbn ->
+                    sbn.notification.group == Notifications.GROUP_NEW_CHAPTERS &&
+                        sbn.id != Notifications.ID_NEW_CHAPTERS
+                }
+                .map { sbn -> ActiveGroupNotification(id = sbn.id, postTime = sbn.postTime) }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val incomingIds = updates.map { it.first.id.hashCode() }.toSet()
+        staleChildNotificationIdsToCancel(
+            activeChildren = activeChildren,
+            incomingChildIds = incomingIds,
+            postIndividual = postIndividual,
+        ).forEach(context::cancelNotification)
+
+        val summaryText = context.pluralStringResource(
+            MR.plurals.notification_new_chapters_summary,
+            updates.size,
+            updates.size,
+        )
+
+        // Parent group notification (standalone when collapsed or hidden)
         context.notify(
             Notifications.ID_NEW_CHAPTERS,
             Notifications.CHANNEL_NEW_CHAPTERS,
         ) {
             setContentTitle(context.stringResource(MR.strings.notification_new_chapters))
-            if (updates.size == 1 && !securityPreferences.hideNotificationContent.get()) {
+            if (updates.size == 1 && !hideContent) {
                 setContentText(updates.first().first.title.chop(NOTIF_TITLE_MAX_LEN))
             } else {
-                setContentText(
-                    context.pluralStringResource(
-                        MR.plurals.notification_new_chapters_summary,
-                        updates.size,
-                        updates.size,
-                    ),
-                )
+                setContentText(summaryText)
 
-                if (!securityPreferences.hideNotificationContent.get()) {
-                    setStyle(
-                        NotificationCompat.BigTextStyle().bigText(
-                            updates.joinToString("\n") {
-                                it.first.title.chop(NOTIF_TITLE_MAX_LEN)
-                            },
-                        ),
-                    )
+                if (!hideContent && updates.size > 1) {
+                    val inboxStyle = NotificationCompat.InboxStyle()
+                        .setBigContentTitle(context.stringResource(MR.strings.notification_new_chapters))
+                        .setSummaryText(summaryText)
+                    formatSummaryLines(
+                        updates.map { (manga, chapters) -> manga.title to getNewChaptersDescription(chapters) },
+                    ).forEach(inboxStyle::addLine)
+                    setStyle(inboxStyle)
                 }
             }
 
@@ -209,9 +234,11 @@ class LibraryUpdateNotifier(
             setColor(ContextCompat.getColor(context, R.color.ic_launcher))
             setLargeIcon(notificationBitmap)
 
-            setGroup(Notifications.GROUP_NEW_CHAPTERS)
-            setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
-            setGroupSummary(true)
+            if (postIndividual) {
+                setGroup(Notifications.GROUP_NEW_CHAPTERS)
+                setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                setGroupSummary(true)
+            }
             priority = NotificationCompat.PRIORITY_HIGH
 
             setContentIntent(getNotificationIntent())
@@ -219,8 +246,8 @@ class LibraryUpdateNotifier(
         }
 
         // Per-manga notification
-        if (!securityPreferences.hideNotificationContent.get()) {
-            launchUI {
+        if (postIndividual) {
+            launchIO {
                 context.notify(
                     updates.map { (manga, chapters) ->
                         NotificationManagerCompat.NotificationWithIdAndTag(
@@ -317,7 +344,7 @@ class LibraryUpdateNotifier(
             .data(manga)
             // KMK -->
             // .transformations(CircleCropTransformation())
-            // .size(NOTIF_ICON_SIZE)
+            .size(NOTIF_BIG_PICTURE_SIZE)
             // KMK <--
             .build()
         val drawable = context.imageLoader.execute(request).image?.asDrawable(context.resources)
@@ -406,7 +433,55 @@ class LibraryUpdateNotifier(
     }
 }
 
+internal data class ActiveGroupNotification(
+    val id: Int,
+    val postTime: Long,
+)
+
+internal fun shouldPostIndividualNotifications(
+    updateCount: Int,
+    hideContent: Boolean,
+): Boolean {
+    return !hideContent && updateCount in 1..MAX_INDIVIDUAL_NOTIFICATIONS
+}
+
+internal fun staleChildNotificationIdsToCancel(
+    activeChildren: List<ActiveGroupNotification>,
+    incomingChildIds: Set<Int>,
+    postIndividual: Boolean,
+    maxIndividual: Int = MAX_INDIVIDUAL_NOTIFICATIONS,
+): List<Int> {
+    if (!postIndividual) {
+        return activeChildren.map { it.id }
+    }
+
+    val keptOthers = activeChildren.filter { it.id !in incomingChildIds }
+    val excess = keptOthers.size + incomingChildIds.size - maxIndividual
+    if (excess <= 0) {
+        return emptyList()
+    }
+
+    return keptOthers
+        .sortedBy { it.postTime }
+        .take(excess)
+        .map { it.id }
+}
+
+internal fun formatSummaryLines(
+    items: List<Pair<String, String>>,
+    maxLines: Int = MAX_SUMMARY_LINES,
+    titleMaxLen: Int = NOTIF_TITLE_MAX_LEN,
+): List<String> {
+    return items
+        .take(maxLines)
+        .map { (title, chapterDescription) ->
+            "${title.chop(titleMaxLen)} — $chapterDescription"
+        }
+}
+
+internal const val MAX_INDIVIDUAL_NOTIFICATIONS = 5
+internal const val MAX_SUMMARY_LINES = 6
+internal const val NOTIF_TITLE_MAX_LEN = 45
 private const val NOTIF_MAX_CHAPTERS = 5
-private const val NOTIF_TITLE_MAX_LEN = 45
-private const val NOTIF_ICON_SIZE = 192
+private const val NOTIF_BIG_PICTURE_SIZE = 512
 private const val MANGA_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 60
